@@ -1,67 +1,95 @@
-
 "use strict";
 const ORT_DIST = new URL("ort/", location.href).href;
-const DEFAULT_BASES = [
-  "https://huggingface.co/facefusion/models-3.0.0/resolve/main/",
-  "https://github.com/facefusion/facefusion-assets/releases/download/models-3.0.0/"
-];
+const GH = "https://github.com/facefusion/facefusion-assets/releases/download/";
+const DEFAULT_BASES = ["https://huggingface.co/facefusion/models-3.0.0/resolve/main/", GH + "models-3.0.0/"];
 const MODELS = {
-  scrfd:     { file: "scrfd_2.5g.onnx",          size: 3295067 },
-  arcface:   { file: "arcface_w600k_r50.onnx",   size: 174388474 },
-  hyper:     { file: "hyperswap_1a_256.onnx",    size: 402742682,
-               bases: ["https://huggingface.co/facefusion/models-3.3.0/resolve/main/", "https://github.com/facefusion/facefusion-assets/releases/download/models-3.3.0/"] }
+  scrfd:   { file: "scrfd_2.5g.onnx",        size: 3295067 },
+  arcface: { file: "arcface_w600k_r50.onnx", size: 174388474 },
+  gfpgan:  { file: "gfpgan_1.4.onnx",        size: 340299087 },
+  hyper:   { file: "hyperswap_1a_256.onnx",  size: 402742682,
+             bases: ["https://huggingface.co/facefusion/models-3.3.0/resolve/main/", GH + "models-3.3.0/"] }
 };
-const MAX_SIDE = 1600, CACHE = "faceswap-models-v1";
+const MAX_SIDE = 1600, CACHE = "faceswap-models-v1", TERMS_VERSION = "2026-11-29", KEY = "fs_terms_accepted";
 
 const $ = id => document.getElementById(id);
 const tick = () => new Promise(r => setTimeout(r, 0));
 const raf = () => new Promise(r => requestAnimationFrame(r));
+const cap = () => window.Capacitor;
+const native = () => { try { return !!(cap() && cap().isNativePlatform && cap().isNativePlatform()); } catch (e) { return false; } };
+const plugin = n => cap().registerPlugin(n);
+const store = { get: k => { try { return localStorage.getItem(k); } catch (e) { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} } };
+
+let toastTimer = 0;
+function toast(msg, kind) {
+  const t = $("toast"); t.textContent = msg; t.className = "show " + (kind || ""); clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.className = ""; }, kind === "err" ? 6000 : 3000);
+}
 const status = t => { $("statusBox").textContent = t; };
-function setProg(p, t) {
-  $("barWrap").style.display = "block"; $("pctText").style.display = "block";
-  $("bar").style.width = p + "%"; $("pctText").textContent = Math.round(p) + "%";
-  if (t) status(t);
-}
+function setProg(p, t) { $("bar").style.width = p + "%"; $("pctText").textContent = Math.round(p) + "%"; if (t) status(t); }
+function setPhase(n) { for (let i = 1; i <= 4; i++) $("ph" + i).className = i < n ? "done" : i === n ? "act" : ""; }
 
-let cacheWarn = false, srcFile = null, dstFile = null, lastOriginal = null, lastResultCanvas = null, showingOriginal = false;
-try { ort.env.wasm.wasmPaths = { mjs: ORT_DIST + "ort-wasm-simd-threaded.mjs", wasm: ORT_DIST + "ort-wasm-simd-threaded.wasm" }; ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1; ort.env.wasm.proxy = true; /* run inference in a worker so the UI stays responsive */ } catch (e) {}
-try { $("baseUrl").value = localStorage.getItem("fs_base") || ""; } catch (e) {}
+let cacheWarn = false, srcFiles = [], dstFile = null, busy = false;
+let last = { orig: null, result: null, pos: 0 };
+try { ort.env.wasm.wasmPaths = { mjs: ORT_DIST + "ort-wasm-simd-threaded.mjs", wasm: ORT_DIST + "ort-wasm-simd-threaded.wasm" }; ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1; ort.env.wasm.proxy = true; } catch (e) {}
 
-function refresh() { $("goBtn").disabled = !(srcFile && dstFile && $("consent").checked); }
-function bind(inputId, prevId, setter) {
-  $(inputId).addEventListener("change", e => {
-    const f = e.target.files[0]; if (!f) return;
-    $(prevId).src = URL.createObjectURL(f); setter(f); refresh();
-  });
+// ---------- settings persistence ----------
+function bindRange(id, valId, key, def) {
+  const el = $(id), v = store.get(key); if (v !== null) el.value = v; $(valId).textContent = el.value + "%";
+  el.addEventListener("input", () => { $(valId).textContent = el.value + "%"; store.set(key, el.value); });
 }
-bind("srcFile", "srcPrev", f => srcFile = f);
-bind("dstFile", "dstPrev", f => dstFile = f);
-$("consent").addEventListener("change", refresh);
-$("sharpRange").addEventListener("input", e => $("sharpVal").textContent = e.target.value);
-$("baseUrl").addEventListener("change", () => { try { localStorage.setItem("fs_base", $("baseUrl").value.trim()); } catch (e) {} });
+bindRange("matchRange", "matchVal", "fs_match"); bindRange("sharpRange", "sharpVal", "fs_sharp"); bindRange("hdRange", "hdVal", "fs_hd");
+$("baseUrl").value = store.get("fs_base") || "";
+$("baseUrl").addEventListener("change", () => store.set("fs_base", $("baseUrl").value.trim()));
 $("clearBtn").addEventListener("click", async () => {
-  try { await caches.delete(CACHE); status("Cache saaf ho gaya."); } catch (e) { status("Cache saaf nahi hua: " + e.message); }
+  try { await caches.delete(CACHE); toast("Model cache cleared.", "ok"); } catch (e) { toast("Could not clear cache: " + e.message, "err"); }
 });
+
+// ---------- photo pickers ----------
+function refresh() {
+  const ok = srcFiles.length && dstFile && $("consent").checked;
+  $("goBtn").disabled = busy || !ok;
+  $("goBtn").textContent = busy ? "Working..." : !srcFiles.length || !dstFile ? "Choose both photos to start" : !$("consent").checked ? "Tick the permission box to continue" : "Swap Faces";
+  $("st1").className = srcFiles.length ? "on" : ""; $("st2").className = dstFile ? "on" : ""; $("st3").className = ok ? "on" : "";
+}
+function showPick(pickId, files, tag) {
+  const pick = $(pickId); pick.querySelectorAll("img,.tag,.badge").forEach(n => n.remove());
+  if (!files.length) { pick.classList.remove("has"); pick.querySelector(".ph").hidden = false; return; }
+  const im = document.createElement("img"); im.src = URL.createObjectURL(files[0]); pick.appendChild(im);
+  const tg = document.createElement("span"); tg.className = "tag"; tg.textContent = tag; pick.appendChild(tg);
+  if (files.length > 1) { const b = document.createElement("span"); b.className = "badge"; b.textContent = files.length + " photos"; pick.appendChild(b); }
+  pick.classList.add("has"); pick.querySelector(".ph").hidden = true;
+}
+$("srcFile").addEventListener("change", e => {
+  const f = Array.from(e.target.files || []).slice(0, 3); if (!f.length) return;
+  srcFiles = f; showPick("srcPick", f, "Face to use"); refresh();
+  if (e.target.files.length > 3) toast("Using the first 3 photos.");
+});
+$("dstFile").addEventListener("change", e => { const f = e.target.files[0]; if (!f) return; dstFile = f; showPick("dstPick", [f], "Target"); refresh(); });
+$("consent").addEventListener("change", refresh);
 
 // ---------- image loading ----------
 async function loadImage(file) {
   let bmp;
   try { bmp = await createImageBitmap(file, { imageOrientation: "from-image" }); }
-  catch (e) {
-    bmp = await new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = URL.createObjectURL(file); });
-  }
+  catch (e) { bmp = await new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = () => rej(new Error("This image could not be opened.")); im.src = URL.createObjectURL(file); }); }
   const w0 = bmp.width, h0 = bmp.height, s = Math.min(1, MAX_SIDE / Math.max(w0, h0));
   const c = document.createElement("canvas"); c.width = Math.round(w0 * s); c.height = Math.round(h0 * s);
-  c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
-  const id = c.getContext("2d").getImageData(0, 0, c.width, c.height);
+  const x = c.getContext("2d", { willReadFrequently: true }); x.drawImage(bmp, 0, 0, c.width, c.height);
+  const id = x.getImageData(0, 0, c.width, c.height);
   return { data: id.data, width: c.width, height: c.height };
+}
+function imgToCanvas(img, maxW) {
+  const s = Math.min(1, (maxW || img.width) / img.width), c = document.createElement("canvas");
+  c.width = Math.round(img.width * s); c.height = Math.round(img.height * s);
+  const t = document.createElement("canvas"); t.width = img.width; t.height = img.height;
+  t.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(img.data), img.width, img.height), 0, 0);
+  c.getContext("2d").drawImage(t, 0, 0, c.width, c.height); return c;
 }
 
 // ---------- model download + cache ----------
 function bases(m) {
   const custom = $("baseUrl").value.trim();
-  const list = custom ? [custom.endsWith("/") ? custom : custom + "/"] : [];
-  return list.concat(m.bases || DEFAULT_BASES);
+  return (custom ? [custom.endsWith("/") ? custom : custom + "/"] : []).concat(m.bases || DEFAULT_BASES);
 }
 async function fetchModel(key, onProg) {
   const m = MODELS[key]; let cache = null;
@@ -81,25 +109,55 @@ async function fetchModel(key, onProg) {
         buf.set(value, got); got += value.length; onProg(Math.min(1, got / total));
       }
       const out = buf.length === got ? buf : buf.subarray(0, got);
-      if (got < m.size * 0.9) throw new Error("file adhoori download hui (" + got + " bytes)");
+      if (got < m.size * 0.9) throw new Error("incomplete download (" + got + " bytes)");
       if (cache) { try { await cache.put(url, new Response(out, { headers: { "content-type": "application/octet-stream" } })); } catch (e) { cacheWarn = true; } }
       return out.buffer.byteLength === got ? out.buffer : out.slice().buffer;
     } catch (e) { errors.push(url + " -> " + e.message); }
   }
-  throw new Error("Model download nahi hua (" + m.file + "):\n" + errors.join("\n"));
+  throw new Error("Model download failed (" + m.file + "). Check your internet connection.\n" + errors.join("\n"));
 }
-async function makeSession(buf, providers) {
-  return ort.InferenceSession.create(buf, { executionProviders: providers, graphOptimizationLevel: "extended", enableCpuMemArena: false, enableMemPattern: false });
+const makeSession = buf => ort.InferenceSession.create(buf, { executionProviders: ["wasm"], graphOptimizationLevel: "extended", enableCpuMemArena: false, enableMemPattern: false });
+
+// ---------- face chooser (when a photo has several faces) ----------
+function chooseFaces(img, faces, title, multi) {
+  return new Promise((resolve, reject) => {
+    const order = faces.map((f, i) => i).sort((a, b) => faces[a].box[0] - faces[b].box[0]);   // left to right
+    const c = $("pickCanvas"), s = Math.min(1, 720 / img.width), base = imgToCanvas(img, 720), sel = new Set();
+    c.width = base.width; c.height = base.height;
+    $("pickTitle").textContent = title; $("pickHint").textContent = multi ? "Tap one or more faces, then confirm." : "Tap the face you want.";
+    $("pickAll").hidden = !multi; $("picker").hidden = false;
+    const draw = () => {
+      const x = c.getContext("2d"); x.drawImage(base, 0, 0);
+      order.forEach((fi, n) => {
+        const b = faces[fi].box.map(v => v * s), on = sel.has(fi);
+        x.lineWidth = Math.max(3, c.width / 200); x.strokeStyle = on ? "#34d399" : "#7c6cff"; x.strokeRect(b[0], b[1], b[2] - b[0], b[3] - b[1]);
+        x.fillStyle = on ? "#34d399" : "#7c6cff"; const r = Math.max(13, c.width / 30); x.beginPath(); x.arc(b[0] + r, b[1] + r, r, 0, 7); x.fill();
+        x.fillStyle = "#fff"; x.font = "bold " + Math.round(r * 1.1) + "px sans-serif"; x.textAlign = "center"; x.textBaseline = "middle"; x.fillText(String(n + 1), b[0] + r, b[1] + r + 1);
+      });
+      $("pickOk").disabled = sel.size === 0;
+    };
+    const done = fn => { $("picker").hidden = true; c.onclick = null; $("pickOk").onclick = $("pickAll").onclick = $("pickCancel").onclick = null; fn(); };
+    c.onclick = e => {
+      const r = c.getBoundingClientRect(), px = (e.clientX - r.left) * c.width / r.width / s, py = (e.clientY - r.top) * c.height / r.height / s;
+      let best = -1, area = 1e18;
+      faces.forEach((f, i) => { const b = f.box; if (px >= b[0] && px <= b[2] && py >= b[1] && py <= b[3]) { const a = (b[2] - b[0]) * (b[3] - b[1]); if (a < area) { area = a; best = i; } } });
+      if (best < 0) return;
+      if (multi) { sel.has(best) ? sel.delete(best) : sel.add(best); } else { sel.clear(); sel.add(best); }
+      draw();
+    };
+    $("pickAll").onclick = () => { faces.forEach((f, i) => sel.add(i)); draw(); };
+    $("pickOk").onclick = () => done(() => resolve(Array.from(sel).sort((a, b) => faces[a].box[0] - faces[b].box[0])));
+    $("pickCancel").onclick = () => done(() => reject(new Error("Cancelled.")));
+    draw();
+  });
 }
 
 // ---------- scan visuals ----------
 async function scanAnimate(img, det, label) {
-  const sc = $("scanCanvas"), s = Math.min(1, 720 / img.width);
+  const sc = $("scanCanvas"); sc.style.display = "block"; const s = Math.min(1, 720 / img.width);
   sc.width = Math.round(img.width * s); sc.height = Math.round(img.height * s);
-  const tmp = document.createElement("canvas"); tmp.width = img.width; tmp.height = img.height;
-  tmp.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(img.data), img.width, img.height), 0, 0);
-  const x = sc.getContext("2d"), pts = det.kps.map(p => [p[0] * s, p[1] * s]), b = det.box.map(v => v * s);
-  const colors = ["#22d3ee", "#22d3ee", "#facc15", "#f87171", "#f87171"], t0 = performance.now(), ms = 1100;
+  const tmp = imgToCanvas(img), x = sc.getContext("2d"), pts = det.kps.map(p => [p[0] * s, p[1] * s]), b = det.box.map(v => v * s);
+  const colors = ["#22d3ee", "#22d3ee", "#facc15", "#f87171", "#f87171"], t0 = performance.now(), ms = 900;
   while (true) {
     await raf(); const k = Math.min(1, (performance.now() - t0) / ms), ly = k * sc.height;
     x.drawImage(tmp, 0, 0, sc.width, sc.height);
@@ -108,148 +166,196 @@ async function scanAnimate(img, det, label) {
     x.fillStyle = g; x.fillRect(0, ly - 14, sc.width, 16);
     if (ly > b[1]) { x.strokeStyle = "#22ff88"; x.lineWidth = 2; x.strokeRect(b[0], b[1], b[2] - b[0], Math.min(ly, b[3]) - b[1]); }
     pts.forEach((p, i) => { if (p[1] <= ly) { x.fillStyle = colors[i]; x.beginPath(); x.arc(p[0], p[1], Math.max(3, sc.width / 140), 0, 7); x.fill(); } });
-    x.font = Math.max(13, sc.width / 28) + "px sans-serif"; x.fillStyle = "#fff"; x.strokeStyle = "rgba(0,0,0,.7)"; x.lineWidth = 3;
+    x.font = Math.max(13, sc.width / 28) + "px sans-serif"; x.fillStyle = "#fff"; x.strokeStyle = "rgba(0,0,0,.7)"; x.lineWidth = 3; x.textAlign = "left"; x.textBaseline = "alphabetic";
     const txt = label + " scan " + Math.round(k * 100) + "%"; x.strokeText(txt, 10, 24); x.fillText(txt, 10, 24);
     if (k >= 1) break;
   }
 }
-function report(name, img, d) {
+function report(name, d) {
   const [le, re, nose] = d.kps, fw = Math.round(d.box[2] - d.box[0]), fh = Math.round(d.box[3] - d.box[1]);
-  const roll = Math.atan2(re[1] - le[1], re[0] - le[0]) * 180 / Math.PI;
-  const yaw = (nose[0] - le[0]) / (re[0] - le[0]);
-  const turn = Math.abs(yaw - 0.5) < 0.12 ? "seedha" : Math.abs(yaw - 0.5) < 0.25 ? "thoda tirchha" : "bohat tirchha";
-  const warns = [];
-  if (d.score < 0.6) warns.push("detection confidence kam hai");
-  if (fw < 90) warns.push("chehra chhota hai (" + fw + "px), result soft aa sakta hai");
-  if (Math.abs(roll) > 25) warns.push("sar bohat jhuka hua hai");
-  if (Math.abs(yaw - 0.5) >= 0.25) warns.push("chehra bohat tirchha hai");
-  if (d.faces > 1) warns.push(d.faces + " chehre mile, sabse bada chuna");
-  return "[" + name + "] chehra " + fw + "x" + fh + " px | confidence " + Math.round(d.score * 100) + "% | rukh: " + turn +
-    " | jhukav " + roll.toFixed(0) + "°" + (warns.length ? "\n  Dhyan: " + warns.join("; ") : "");
+  const roll = Math.atan2(re[1] - le[1], re[0] - le[0]) * 180 / Math.PI, yaw = (nose[0] - le[0]) / (re[0] - le[0]);
+  const turn = Math.abs(yaw - 0.5) < 0.12 ? "frontal" : Math.abs(yaw - 0.5) < 0.25 ? "slightly turned" : "strongly turned";
+  const w = [];
+  if (d.score < 0.6) w.push("low detection confidence");
+  if (fw < 90) w.push("small face (" + fw + "px), result may look soft");
+  if (Math.abs(roll) > 25) w.push("head is tilted a lot");
+  if (Math.abs(yaw - 0.5) >= 0.25) w.push("face is strongly turned");
+  return "[" + name + "] " + fw + "x" + fh + " px · confidence " + Math.round(d.score * 100) + "% · " + turn + " · tilt " + roll.toFixed(0) + "°" + (w.length ? "\n  Note: " + w.join("; ") : "");
 }
-
-// ---------- main ----------
 function explain(e) {
   const m = String(e && e.message || e);
-  if (/memory|alloc|out of|RangeError/i.test(m)) return m + "\n\nPhone ki RAM kam padi. Baaki tabs/apps band karo, ya 'CPU only' + chhoti photo try karo, ya PC par chalao.";
+  if (/memory|alloc|out of|RangeError/i.test(m)) return m + "\n\nNot enough RAM. Close other apps and try again, or use a smaller photo / turn HD detail down.";
   return m;
 }
-$("goBtn").addEventListener("click", async () => {
-  if (location.protocol === "file:") { status("Error: index.html ko seedha double-click se (file://) nahi chala sakte, browser Worker/WASM block karta hai.\nPC par test: folder mein terminal kholo -> python -m http.server 8000 -> browser mein http://localhost:8000/www/ kholo.\nPhone par: APK install karo (README)."); return; }
-  if (typeof ort === "undefined") { status("Error: ONNX Runtime file (ort/ort.min.js) app mein nahi mili. APK dobara build karo (README dekho) — www/ort folder repo mein hona chahiye."); return; }
-  $("goBtn").disabled = true; $("resultCanvas").style.display = "none"; $("dlBtn").style.display = "none"; $("cmpBtn").style.display = "none";
+
+// ---------- main swap ----------
+async function run() {
+  busy = true; refresh(); $("setupArea").hidden = true; $("goBar").hidden = true; $("resultArea").hidden = true; $("progCard").classList.add("on"); $("exprBox").style.display = "none"; $("scanCanvas").style.display = "none";
+  $("progCard").scrollIntoView({ behavior: "smooth", block: "start" });
+  const hd = +$("hdRange").value / 100, match = +$("matchRange").value / 100, sharp = +$("sharpRange").value / 100;
+  const P = (a, b) => (p, t) => setProg(a + p * (b - a), t);
+  let sess = null;
   try {
-    setProg(1, "Photos load ho rahi hain..."); await tick();
-    const src = await loadImage(srcFile), dst = await loadImage(dstFile);
+    setPhase(1); setProg(1, "Loading photos..."); await tick();
+    const srcs = []; for (const f of srcFiles) srcs.push(await loadImage(f));
+    const dst = await loadImage(dstFile);
 
-    // 1) detect (+ scan visuals)
-    let buf = await fetchModel("scrfd", p => setProg(2 + p * 4, "Detector download... " + Math.round(p * 100) + "%"));
-    let sess = await makeSession(buf, ["wasm"]); buf = null;
-    setProg(7, "SOURCE scan ho raha hai..."); await tick();
-    const dS = await FS.detect(ort, sess, src); if (!dS) throw new Error("Source photo mein chehra detect nahi hua.");
-    await scanAnimate(src, dS, "SOURCE"); const repS = report("SOURCE", src, dS); $("exprBox").textContent = repS;
-    setProg(12, "TARGET scan ho raha hai..."); await tick();
-    const dT = await FS.detect(ort, sess, dst); if (!dT) throw new Error("Target photo mein chehra detect nahi hua.");
-    await scanAnimate(dst, dT, "TARGET"); $("exprBox").textContent = repS + "\n" + report("TARGET", dst, dT);
-    await sess.release(); sess = null;
-
-    // 2) identity of the source face
-    buf = await fetchModel("arcface", p => setProg(18 + p * 20, "Identity model download... " + Math.round(p * 100) + "%"));
-    setProg(38, "Identity model load ho raha hai..."); await tick();
-    sess = await makeSession(buf, ["wasm"]); buf = null;
-    setProg(40, "Source ka chehra pehchana ja raha hai..."); await tick();
-    const latent = await FS.embed(ort, sess, null, src, dS.kps);
-    await sess.release(); sess = null;
-
-    // 3) swap
-    buf = await fetchModel("hyper", p => setProg(42 + p * 28, "Swap model (256px) download... " + Math.round(p * 100) + "%"));
-    setProg(70, "Swap model load ho raha hai (~1.6 GB RAM lagti hai)..."); await tick();
-    let r = null, engine = "CPU (WASM)";
-    if (!r) {
-      if (!sess) sess = await makeSession(buf, ["wasm"]);
-      setProg(80, "Swap ho raha hai (CPU, 10-40 sec lag sakte hain)..."); await tick();
-      r = await FS.swapHyper(ort, sess, dst, dT.kps, latent);
+    // 1) detect
+    let buf = await fetchModel("scrfd", p => setProg(1 + p * 3, "Downloading detector... " + Math.round(p * 100) + "%"));
+    sess = await makeSession(buf); buf = null;
+    setProg(5, "Scanning face(s)..."); await tick();
+    const srcFaces = [];
+    for (let i = 0; i < srcs.length; i++) {
+      const all = await FS.detectAll(ort, sess, srcs[i]);
+      if (!all) throw new Error(srcs.length > 1 ? "No face found in source photo " + (i + 1) + "." : "No face found in the source photo. Use a clear, front-facing photo.");
+      let face = all[0];
+      if (i === 0 && all.length > 1) { sess && 0; face = all[(await chooseFaces(srcs[i], all, "Which face do you want to use?", false))[0]]; }
+      srcFaces.push(face);
     }
-    buf = null; await sess.release(); sess = null;
+    await scanAnimate(srcs[0], srcFaces[0], "SOURCE"); let rep = report("SOURCE", srcFaces[0]); $("exprBox").style.display = "block"; $("exprBox").textContent = rep;
+    setProg(9, "Scanning target photo..."); await tick();
+    const tAll = await FS.detectAll(ort, sess, dst); if (!tAll) throw new Error("No face found in the target photo.");
+    let tSel = [0];
+    if (tAll.length > 1) tSel = await chooseFaces(dst, tAll, tAll.length + " faces found", true);
+    await scanAnimate(dst, tAll[tSel[0]], "TARGET"); $("exprBox").textContent = rep + "\n" + report("TARGET", tAll[tSel[0]]);
+    await sess.release(); sess = null;
 
-    // 4) paste + show
-    setProg(92, "Final image ban rahi hai..."); await tick();
-    const pred = FS.sharpen(r.pred, $("sharpRange").value / 100);
-    const outData = FS.pasteHyper(dst, pred, r.mask, r.M, 256);
-    const rc = $("resultCanvas"); rc.width = dst.width; rc.height = dst.height;
-    const o = rc.getContext("2d"); o.putImageData(new ImageData(outData, dst.width, dst.height), 0, 0);
-    o.font = Math.max(12, dst.width / 40) + "px sans-serif"; o.fillStyle = "rgba(255,255,255,.85)"; o.strokeStyle = "rgba(0,0,0,.6)";
-    o.lineWidth = 3; o.textAlign = "right"; o.strokeText("AI generated", dst.width - 10, dst.height - 10); o.fillText("AI generated", dst.width - 10, dst.height - 10);
-    lastResultCanvas = document.createElement("canvas"); lastResultCanvas.width = rc.width; lastResultCanvas.height = rc.height; lastResultCanvas.getContext("2d").drawImage(rc, 0, 0);
-    const orig = document.createElement("canvas"); orig.width = dst.width; orig.height = dst.height;
-    orig.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(dst.data), dst.width, dst.height), 0, 0); lastOriginal = orig; showingOriginal = false;
+    // 2) identity (average over all source photos)
+    setPhase(2);
+    buf = await fetchModel("arcface", P(12, 26)); setProg(26, "Loading identity model..."); await tick();
+    sess = await makeSession(buf); buf = null; setProg(28, "Learning the source face..."); await tick();
+    const lat = new Float32Array(512);
+    for (let i = 0; i < srcs.length; i++) { const e = await FS.embed(ort, sess, null, srcs[i], srcFaces[i].kps); for (let j = 0; j < 512; j++) lat[j] += e[j]; }
+    let n = 0; for (let j = 0; j < 512; j++) n += lat[j] * lat[j]; n = Math.sqrt(n) || 1; for (let j = 0; j < 512; j++) lat[j] /= n;
+    await sess.release(); sess = null;
 
-    setProg(100, "Done (" + engine + "). Result:" + (cacheWarn ? " (storage kam hone ki wajah se models cache nahi hue, agli baar dobara download honge)" : ""));
-    rc.style.display = "block";
+    // 3) swap each selected face
+    setPhase(3);
+    buf = await fetchModel("hyper", P(30, 56)); setProg(56, "Loading swap model (needs ~1.6 GB RAM)..."); await tick();
+    sess = await makeSession(buf); buf = null;
+    const swaps = [];
+    for (let k = 0; k < tSel.length; k++) {
+      setProg(58 + 12 * k / tSel.length, "Swapping face " + (k + 1) + " of " + tSel.length + " (can take 10–40 s)..."); await tick();
+      const r = await FS.swapHyper(ort, sess, dst, tAll[tSel[k]].kps, lat);
+      r.pred = FS.sharpen(r.pred, sharp); swaps.push({ r, kps: tAll[tSel[k]].kps });
+    }
+    await sess.release(); sess = null;
+
+    // 4) blend (+ HD restoration)
+    setPhase(4); setProg(72, "Blending..."); await tick();
+    let cur = dst;
+    for (const s of swaps) cur = { data: FS.pasteHyper(cur, s.r.pred, s.r.mask, s.r.M, 256, { match }), width: dst.width, height: dst.height };
+    if (hd > 0) {
+      buf = await fetchModel("gfpgan", P(72, 88)); setProg(88, "Loading HD detail model..."); await tick();
+      sess = await makeSession(buf); buf = null;
+      for (let k = 0; k < swaps.length; k++) {
+        setProg(89 + 6 * k / swaps.length, "Restoring detail " + (k + 1) + " of " + swaps.length + " (10–60 s)..."); await tick();
+        const e = await FS.enhance(ort, sess, cur, swaps[k].kps);
+        cur = { data: FS.pasteHyper(cur, e.pred, e.mask, e.M, 512, { alpha: hd }), width: dst.width, height: dst.height };
+      }
+      await sess.release(); sess = null;
+    }
+    setProg(97, "Finishing..."); await tick();
+
+    // 5) result canvas (+ watermark) and before/after
+    const rc = document.createElement("canvas"); rc.width = dst.width; rc.height = dst.height;
+    const o = rc.getContext("2d"); o.putImageData(new ImageData(cur.data, dst.width, dst.height), 0, 0);
+    const fs = Math.max(12, dst.width / 40); o.font = fs + "px sans-serif"; o.fillStyle = "rgba(255,255,255,.88)"; o.strokeStyle = "rgba(0,0,0,.6)"; o.lineWidth = 3; o.textAlign = "right";
+    o.strokeText("AI generated", dst.width - 10, dst.height - 10); o.fillText("AI generated", dst.width - 10, dst.height - 10);
+    last = { orig: imgToCanvas(dst), result: rc, pos: 1 };
+    setProg(100, "Done!" + (cacheWarn ? " (Not enough storage to cache models; they will download again next time.)" : "")); setPhase(5);
+    $("resultArea").hidden = false; const cv = $("resultCanvas"); cv.width = rc.width; cv.height = rc.height;
+    $("cmpWrap").scrollIntoView({ behavior: "smooth", block: "center" });
     const t0 = performance.now();
-    while (true) {
-      await raf(); const k = Math.min(1, (performance.now() - t0) / 800), w = Math.max(1, rc.width * k);
-      o.drawImage(orig, 0, 0); o.drawImage(lastResultCanvas, 0, 0, w, rc.height, 0, 0, w, rc.height);
-      if (k < 1) { o.fillStyle = "rgba(34,255,136,.9)"; o.fillRect(w - 2, 0, 3, rc.height); }
-      if (k >= 1) break;
-    }
-    rc.scrollIntoView({ behavior: "smooth", block: "center" });
-    $("dlBtn").style.display = "block"; $("cmpBtn").style.display = "block";
-  } catch (e) { status("Error: " + explain(e)); console.error(e); }
-  refresh();
-});
-
-$("cmpBtn").addEventListener("click", () => {
-  if (!lastOriginal) return; showingOriginal = !showingOriginal;
-  const rc = $("resultCanvas"); rc.getContext("2d").drawImage(showingOriginal ? lastOriginal : lastResultCanvas, 0, 0);
-  status(showingOriginal ? "Original (target) dikh raha hai" : "Swap result dikh raha hai");
-});
-$("dlBtn").addEventListener("click", async () => {
-  const blob = await new Promise(r => lastResultCanvas.toBlob(r, "image/png"));
-  const P = window.Capacitor && Capacitor.isNativePlatform && Capacitor.isNativePlatform();
-  if (P) {
-    try {
-      const b64 = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(",")[1]); fr.onerror = rej; fr.readAsDataURL(blob); });
-      const name = "faceswap_" + Date.now() + ".png";
-      const w = await Capacitor.registerPlugin("Filesystem").writeFile({ path: name, data: b64, directory: "CACHE" });
-      await Capacitor.registerPlugin("Share").share({ title: "Face Swap AI result", url: w.uri, dialogTitle: "Save / Share" });
-    } catch (e) { if (!/cancel/i.test(String(e && e.message))) status("Save nahi hua: " + (e && e.message || e)); }
-    return;
+    while (true) { await raf(); const k = Math.min(1, (performance.now() - t0) / 1100); last.pos = 1 - k * k * (3 - 2 * k); drawCmp(); if (k >= 1) break; }
+  } catch (e) {
+    if (sess) { try { await sess.release(); } catch (_) {} }
+    $("setupArea").hidden = false; $("goBar").hidden = false;
+    if (String(e && e.message) === "Cancelled.") { status("Cancelled."); } else { status("Error: " + explain(e)); toast("Something went wrong. See the message above.", "err"); console.error(e); }
   }
-  const a = document.createElement("a"); a.download = "faceswap_result.png"; a.href = URL.createObjectURL(blob); a.click();
+  busy = false; refresh();
+}
+$("goBtn").addEventListener("click", () => {
+  if (location.protocol === "file:") { toast("Open the installed app, not the HTML file directly.", "err"); return; }
+  if (typeof ort === "undefined") { toast("AI runtime missing (ort/ort.min.js). Reinstall the app.", "err"); return; }
+  run();
 });
-status(typeof ort === "undefined" ? "onnxruntime load nahi hua (internet check karo)" : "Ready. Dono photos chuno.");
 
-// ---------- terms gate + settings ----------
-const TERMS_VERSION = "2026-11-29", KEY = "fs_terms_accepted";
-function accepted() { try { return localStorage.getItem(KEY) === TERMS_VERSION; } catch (e) { return false; } }
+// ---------- before / after ----------
+function drawCmp() {
+  const cv = $("resultCanvas"), x = cv.getContext("2d"), w = cv.width, h = cv.height, px = Math.round(w * last.pos);
+  x.drawImage(last.result, 0, 0);
+  if (px > 0) { x.save(); x.beginPath(); x.rect(0, 0, px, h); x.clip(); x.drawImage(last.orig, 0, 0); x.restore(); }
+  if (last.pos > 0 && last.pos < 1) { x.fillStyle = "rgba(255,255,255,.95)"; x.fillRect(px - 2, 0, 4, h); x.beginPath(); x.arc(px, h / 2, Math.max(16, w / 36), 0, 7); x.fill(); x.fillStyle = "#111"; x.font = "bold " + Math.max(14, w / 40) + "px sans-serif"; x.textAlign = "center"; x.textBaseline = "middle"; x.fillText("↔", px, h / 2 + 1); }
+}
+(() => {
+  const w = $("cmpWrap"); let drag = false;
+  const set = e => { const r = w.getBoundingClientRect(); last.pos = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)); drawCmp(); };
+  w.addEventListener("pointerdown", e => { if (!last.result) return; drag = true; w.setPointerCapture(e.pointerId); set(e); });
+  w.addEventListener("pointermove", e => { if (drag) set(e); });
+  w.addEventListener("pointerup", () => { drag = false; }); w.addEventListener("pointercancel", () => { drag = false; });
+})();
+
+// ---------- save / share ----------
+const resultBlob = () => new Promise(r => last.result.toBlob(r, "image/png"));
+const blobB64 = b => new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(String(fr.result).split(",")[1]); fr.onerror = () => rej(new Error("read failed")); fr.readAsDataURL(b); });
+const fname = () => "FaceSwapAI_" + new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14) + ".png";
+async function shareNative(b64, name) {
+  const w = await plugin("Filesystem").writeFile({ path: name, data: b64, directory: "CACHE" });
+  await plugin("Share").share({ title: "Face Swap AI", url: w.uri, dialogTitle: "Share result" });
+}
+$("saveBtn").addEventListener("click", async () => {
+  if (!last.result) return; const btn = $("saveBtn"); btn.disabled = true;
+  try {
+    const blob = await resultBlob(), name = fname();
+    if (native()) {
+      const b64 = await blobB64(blob);
+      try { const r = await plugin("GallerySaver").saveImage({ data: b64, name }); toast("Saved to Gallery → Pictures/FaceSwapAI", "ok"); }
+      catch (e) {
+        toast("Gallery save failed, opening Share instead (" + (e && e.message || e) + ")", "err");
+        await shareNative(b64, name);
+      }
+    } else { const a = document.createElement("a"); a.download = name; a.href = URL.createObjectURL(blob); document.body.appendChild(a); a.click(); a.remove(); toast("Download started.", "ok"); }
+  } catch (e) { if (!/cancel/i.test(String(e && e.message))) toast("Save failed: " + (e && e.message || e), "err"); }
+  btn.disabled = false;
+});
+$("shareBtn").addEventListener("click", async () => {
+  if (!last.result) return;
+  try {
+    const blob = await resultBlob(), name = fname();
+    if (native()) await shareNative(await blobB64(blob), name);
+    else if (navigator.canShare && navigator.canShare({ files: [new File([blob], name, { type: "image/png" })] })) await navigator.share({ files: [new File([blob], name, { type: "image/png" })] });
+    else toast("Sharing is not supported here. Use Save.");
+  } catch (e) { if (!/cancel|abort/i.test(String(e && e.message))) toast("Share failed: " + (e && e.message || e), "err"); }
+});
+$("againBtn").addEventListener("click", () => {
+  $("resultArea").hidden = true; $("progCard").classList.remove("on"); $("setupArea").hidden = false; $("goBar").hidden = false; last = { orig: null, result: null, pos: 0 };
+  srcFiles = []; dstFile = null; $("srcFile").value = ""; $("dstFile").value = ""; showPick("srcPick", [], ""); showPick("dstPick", [], ""); refresh(); window.scrollTo({ top: 0, behavior: "smooth" });
+});
+
+// ---------- terms gate, settings, navigation ----------
+const accepted = () => store.get(KEY) === TERMS_VERSION;
 function showView(v) {
   for (const id of ["gateView", "mainView", "settingsView"]) $(id).hidden = id !== v;
-  window.scrollTo(0, 0);
+  $("goBar").hidden = v !== "mainView"; window.scrollTo(0, 0);
 }
 function route() {
   if (!accepted()) return showView("gateView");
   showView(location.hash === "#settings" ? "settingsView" : "mainView");
-  const when = (() => { try { return localStorage.getItem(KEY + "_at") || ""; } catch (e) { return ""; } })();
-  $("acceptedInfo").textContent = "Terms accepted (v" + TERMS_VERSION + ")" + (when ? " on " + when : "");
+  const when = store.get(KEY + "_at") || ""; $("acceptedInfo").textContent = "Terms accepted (version " + TERMS_VERSION + ")" + (when ? " on " + when : "") + ".";
 }
 $("gateCheck").addEventListener("change", e => { $("gateAccept").disabled = !e.target.checked; });
 $("gateAccept").addEventListener("click", () => {
-  try { localStorage.setItem(KEY, TERMS_VERSION); localStorage.setItem(KEY + "_at", new Date().toISOString().slice(0, 10)); } catch (e) {}
-  if (!accepted()) { alert("Storage block hai, Terms save nahi ho sake. App settings check karo."); return; }
+  store.set(KEY, TERMS_VERSION); store.set(KEY + "_at", new Date().toISOString().slice(0, 10));
+  if (!accepted()) { toast("Storage is blocked, so your acceptance could not be saved.", "err"); return; }
   location.hash = ""; route();
 });
-$("gateExit").addEventListener("click", () => {
-  const A = window.Capacitor && Capacitor.Plugins && Capacitor.Plugins.App;
-  try { if (A && A.exitApp) { A.exitApp(); return; } } catch (e) {}
-  status("Terms accept kiye bina app use nahi ho sakti. App band kar do.");
-  alert("Terms accept kiye bina app use nahi ho sakti. Please app band kar do.");
-});
+async function exitApp() { try { await plugin("App").exitApp(); } catch (e) { toast("Please close the app. It can't be used without accepting the Terms."); } }
+$("gateExit").addEventListener("click", exitApp);
 $("openSettings").addEventListener("click", () => { location.hash = "#settings"; });
 $("backMain").addEventListener("click", () => { location.hash = ""; });
-$("withdrawBtn").addEventListener("click", () => {
-  try { localStorage.removeItem(KEY); localStorage.removeItem(KEY + "_at"); } catch (e) {}
-  location.hash = ""; route();
-});
+$("withdrawBtn").addEventListener("click", () => { try { localStorage.removeItem(KEY); localStorage.removeItem(KEY + "_at"); } catch (e) {} location.hash = ""; route(); });
 window.addEventListener("hashchange", route);
-route();
+try { if (native()) plugin("App").addListener("backButton", () => { if (!$("picker").hidden) $("pickCancel").click(); else if (location.hash === "#settings") location.hash = ""; else if (!accepted() || !$("resultArea").hidden || busy) exitApp(); else exitApp(); }); } catch (e) {}
+route(); refresh();
+status(typeof ort === "undefined" ? "AI runtime failed to load." : "Ready.");

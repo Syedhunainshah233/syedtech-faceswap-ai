@@ -34,6 +34,7 @@ jobs:
       - name: Create Android project
         run: |
           npx cap add android
+          node scripts/patch-android.js
           npx cap sync android
 
       - name: Build debug APK

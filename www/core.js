@@ -83,7 +83,7 @@
     return keep;
   }
 
-  async function detect(ort, session, img, thr, size) {
+  async function detectAll(ort, session, img, thr, size) {
     thr = thr || 0.5; size = size || 640;
     const w = img.width, h = img.height, s = size / Math.max(w, h);
     const nw = Math.round(w * s), nh = Math.round(h * s);
@@ -113,10 +113,13 @@
     const keep = nms(boxes, scores, 0.4).sort((a, b) => {
       const A = i => (boxes[i][2] - boxes[i][0]) * (boxes[i][3] - boxes[i][1]); return A(b) - A(a);
     });
-    const i = keep[0];
-    return {
+    return keep.map(i => ({
       kps: kpss[i].map(p => [p[0] / s, p[1] / s]), box: boxes[i].map(v => v / s), score: scores[i], faces: keep.length
-    };
+    }));
+  }
+  async function detect(ort, session, img, thr, size) {
+    const all = await detectAll(ort, session, img, thr, size);
+    return all ? all[0] : null;   // biggest face
   }
 
   // ---------- embedding ----------
@@ -171,6 +174,7 @@
       if (dEdge <= 0) continue;
       let a = Math.min(1, dEdge / feather); a = a * a * (3 - 2 * a);
       sampleClamp(pred, u, v, o);
+      if (match > 0) for (let c = 0; c < 3; c++) o[c] += match * (((o[c] - mp[c]) * kk[c] + mt[c]) - o[c]);
       const i = (y * w + x) * 4;
       for (let c = 0; c < 3; c++) out[i + c] = a * o[c] + (1 - a) * img.data[i + c];
     }
@@ -207,8 +211,34 @@
     }
     return { pred: { data: rgba, width: 256, height: 256 }, mask, M, size: 256 };
   }
-  function pasteHyper(img, pred, mask, M, size) {
+  // ---------- face restoration (GFPGAN 1.4, 512px) : removes blur / adds detail ----------
+  const TFFHQ = [[0.37691676, 0.46864664], [0.62285697, 0.46912813], [0.50123859, 0.61331904], [0.39308822, 0.72541100], [0.61150205, 0.72490465]].map(p => [p[0] * 512, p[1] * 512]);
+  async function enhance(ort, session, img, kps) {
+    const M = similarity(kps, TFFHQ), t = cropTensor(img, M, 512, 127.5, 127.5);
+    const out = await session.run({ input: new ort.Tensor("float32", t, [1, 3, 512, 512]) });
+    const o = (out["output"] || out[Object.keys(out)[0]]).data, plane = 512 * 512, rgba = new Uint8ClampedArray(plane * 4);
+    for (let i = 0; i < plane; i++) { for (let c = 0; c < 3; c++) rgba[i * 4 + c] = (o[c * plane + i] + 1) * 127.5; rgba[i * 4 + 3] = 255; }
+    return { pred: { data: rgba, width: 512, height: 512 }, mask: new Float32Array(plane).fill(1), M, size: 512 };
+  }
+  function pasteHyper(img, pred, mask, M, size, opts) {
     const w = img.width, h = img.height, out = new Uint8ClampedArray(img.data), IM = invert(M), mx = size - 1;
+    const match = Math.max(0, Math.min(1, (opts && opts.match) || 0));
+    // skin-tone / light match: compare swapped crop with the original target crop (inner face area)
+    let mp = [0, 0, 0], sp = [1, 1, 1], mt = [0, 0, 0], kk = [1, 1, 1];
+    if (match > 0) {
+      const A = [0, 0, 0], B = [0, 0, 0], A2 = [0, 0, 0], B2 = [0, 0, 0], p = [0, 0, 0], q = [0, 0, 0]; let n = 0;
+      for (let v = 56; v < 210; v += 4) for (let u = 56; u < 200; u += 4) {
+        const x = IM[0] * u + IM[1] * v + IM[2], y = IM[3] * u + IM[4] * v + IM[5];
+        if (x < 0 || y < 0 || x > w - 1 || y > h - 1) continue;
+        sampleClamp(pred, u, v, p); sampleClamp(img, x, y, q); n++;
+        for (let c = 0; c < 3; c++) { A[c] += p[c]; A2[c] += p[c] * p[c]; B[c] += q[c]; B2[c] += q[c] * q[c]; }
+      }
+      if (n > 50) for (let c = 0; c < 3; c++) {
+        mp[c] = A[c] / n; mt[c] = B[c] / n;
+        const vp = Math.sqrt(Math.max(1, A2[c] / n - mp[c] * mp[c])), vt = Math.sqrt(Math.max(1, B2[c] / n - mt[c] * mt[c]));
+        kk[c] = Math.min(1.18, Math.max(0.85, vt / vp));
+      }
+    }
     const inset = size * 0.07, feather = size * 0.10;
     let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
     [[0, 0], [mx, 0], [0, mx], [mx, mx]].forEach(([u, v]) => {
@@ -226,7 +256,7 @@
       const uc = Math.min(mx, Math.max(0, u)), vc = Math.min(mx, Math.max(0, v));
       const iu = Math.floor(uc), iv = Math.floor(vc), ju = Math.min(mx, iu + 1), jv = Math.min(mx, iv + 1), fu = uc - iu, fv = vc - iv;
       const mm = (mask[iv * size + iu] * (1 - fu) + mask[iv * size + ju] * fu) * (1 - fv) + (mask[jv * size + iu] * (1 - fu) + mask[jv * size + ju] * fu) * fv;
-      a *= mm; if (a <= 0.003) continue;
+      a *= mm * ((opts && opts.alpha != null) ? opts.alpha : 1); if (a <= 0.003) continue;
       sampleClamp(pred, u, v, o);
       const i = (y * w + x) * 4;
       for (let c = 0; c < 3; c++) out[i + c] = a * o[c] + (1 - a) * img.data[i + c];
@@ -234,5 +264,5 @@
     return out;
   }
 
-  return { similarity, invert, template, detect, embed, swap, swapHyper, pasteHyper, sharpen, paste, cropTensor };
+  return { similarity, invert, template, detect, detectAll, enhance, embed, swap, swapHyper, pasteHyper, sharpen, paste, cropTensor };
 });

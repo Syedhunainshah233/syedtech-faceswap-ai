@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0b0d12">
 <title>Face Swap AI</title>
 <link rel="stylesheet" href="style.css">
 </head>
@@ -10,97 +11,119 @@
 
 <!-- ============ TERMS GATE ============ -->
 <section id="gateView" hidden>
-  <h1>Welcome — Terms &amp; Conditions</h1>
-  <div class="note">Face Swap AI by <b>SyedTechDeveloper</b>. Please read and accept before using the app.</div>
+  <div class="top"><div class="brand"><div class="logo">🎭</div><div><h1>Face Swap AI</h1><small>by SyedTechDeveloper</small></div></div></div>
+  <h2>Before you start</h2>
   <div class="warn">
     <b>You must NOT use this app:</b>
     <ul>
       <li>for any crime, fraud, scam, blackmail, harassment or threats;</li>
       <li>to swap or use anyone's face <b>without that person's clear permission</b>;</li>
       <li>to impersonate a real person, fake an ID, or mislead others (fake news, fake political content);</li>
-      <li>to make sexual, abusive or humiliating content, or any content involving minors;</li>
+      <li>to create sexual, abusive or humiliating content, or any content involving minors;</li>
       <li>to remove the "AI generated" mark and pass the result off as real.</li>
     </ul>
-    <p style="margin:8px 0 0"><b>Roman Urdu:</b> Is app ko kisi jurm, dhoke, blackmail, bina ijazat kisi ka chehra lagane, ya kisi ko badnaam / gumrah karne ke liye istemal karna mana hai. Har chehre wale shakhs ki ijazat zaroori hai. Zimmedari sirf aap ki hogi.</p>
   </div>
-  <p class="note">Everything runs on your phone. Photos are not uploaded. Read the full documents:</p>
+  <div class="note">All processing happens on your phone. Your photos are never uploaded. Read the full documents:</div>
   <div class="links">
-    <a href="legal/terms.html">📄 Terms &amp; Conditions</a>
-    <a href="legal/privacy.html">🔒 Privacy Policy</a>
+    <a href="legal/terms.html">Terms &amp; Conditions</a>
+    <a href="legal/privacy.html">Privacy Policy</a>
   </div>
-  <label class="agree"><input type="checkbox" id="gateCheck"> I am 18 or older, I have read and accept the Terms &amp; Conditions and Privacy Policy, and I will only use this app lawfully and with the permission of every person whose face I use.</label>
-  <button id="gateAccept" disabled>I Accept</button>
-  <button id="gateExit" class="alt">Decline / Exit</button>
+  <div class="card"><label class="chk"><input type="checkbox" id="gateCheck"><span>I am 18 or older. I have read and accept the Terms &amp; Conditions and the Privacy Policy, and I will only use this app lawfully and with the permission of every person whose face I use.</span></label></div>
+  <button id="gateAccept" class="pri" disabled>I Accept</button>
+  <button id="gateExit" class="ghost">Decline &amp; Exit</button>
 </section>
 
 <!-- ============ MAIN ============ -->
 <section id="mainView" hidden>
-  <div class="top"><h1>Face Swap AI</h1><button class="alt" id="openSettings">⚙ Settings</button></div>
-  <div class="note">
-    SCRFD (detect) + ArcFace (identity) + hyperswap 256px (swap). Sab kuch phone par chalta hai, photos upload nahi hoti.<br>
-    <b>Pehli baar ~580 MB models download honge</b> (Wi-Fi use karo), phir cache mein rehte hain.<br>
-    Models <b>sirf personal / research</b> use ke liye hain (non-commercial licence).
+  <div class="top">
+    <div class="brand"><div class="logo">🎭</div><div><h1>Face Swap AI</h1><small>On-device · private</small></div></div>
+    <button class="icon-btn" id="openSettings" aria-label="Settings">⚙</button>
   </div>
 
-  <label class="pick">1) SOURCE photo (jis ka chehra lena hai)
-    <input type="file" id="srcFile" accept="image/*"><img id="srcPrev">
-  </label>
-  <label class="pick">2) TARGET photo (jis par lagana hai)
-    <input type="file" id="dstFile" accept="image/*"><img id="dstPrev">
-  </label>
+  <div id="setupArea">
+    <div class="steps"><span id="st1"></span><span id="st2"></span><span id="st3"></span></div>
+    <div class="grid2">
+      <label class="pick" id="srcPick"><input type="file" id="srcFile" accept="image/*" multiple>
+        <div class="ph"><i>🙂</i><b>1. Face to use</b><span>Tap to choose<br>(up to 3 photos)</span></div></label>
+      <label class="pick" id="dstPick"><input type="file" id="dstFile" accept="image/*">
+        <div class="ph"><i>🖼</i><b>2. Target photo</b><span>The photo to put the face on</span></div></label>
+    </div>
+    <div class="hint">Tip: use clear, front-facing, well-lit photos. Adding 2–3 photos of the same person improves likeness.</div>
 
-  <div class="consent">
-    <label><input type="checkbox" id="consent"> Yeh photos meri apni hain, ya har shakhs ne ijazat di hai. Main isse koi galat / ghair-qanooni kaam nahi karunga.</label>
+    <div class="card" style="margin-top:14px">
+      <div class="ctl" style="margin-top:0"><div class="l"><span>Skin &amp; light match</span><b id="matchVal">70%</b></div><input type="range" id="matchRange" min="0" max="100" value="70"></div>
+      <div class="ctl"><div class="l"><span>HD detail (fixes blur)</span><b id="hdVal">60%</b></div><input type="range" id="hdRange" min="0" max="100" value="60"><div class="hint">Adds extra ~340 MB download the first time. Set 0% to skip.</div></div>
+      <div class="ctl" style="margin-bottom:0"><div class="l"><span>Sharpness</span><b id="sharpVal">10%</b></div><input type="range" id="sharpRange" min="0" max="100" value="10"></div>
+    </div>
+
+    <div class="card"><label class="chk"><input type="checkbox" id="consent"><span>These photos are mine, or every person in them has given me permission. I will not use the result for anything illegal, deceptive or harmful.</span></label></div>
+    <div class="note">First swap downloads about 580 MB of AI models, plus 340 MB for HD detail (use Wi-Fi). They are cached for next time. Needs roughly 1.6 GB of free RAM while swapping.</div>
   </div>
 
-  <button id="goBtn" disabled>Scan + Swap karo</button>
-  <div class="barWrap" id="barWrap"><div id="bar"></div></div>
-  <div id="pctText">0%</div>
-  <div id="statusBox">Loading...</div>
+  <div class="card prog" id="progCard">
+    <ul class="phases"><li id="ph1">Detect</li><li id="ph2">Identity</li><li id="ph3">Swap</li><li id="ph4">Blend</li></ul>
+    <div class="track"><div id="bar"></div></div>
+    <div class="pct"><span id="statusBox">Ready.</span><span id="pctText">0%</span></div>
+    <canvas id="scanCanvas" width="4" height="3" style="display:none"></canvas>
+    <pre id="exprBox" style="display:none"></pre>
+  </div>
 
-  <h2>Scanning</h2>
-  <canvas id="scanCanvas" width="4" height="3"></canvas>
-  <pre id="exprBox">Scan report yahan aayegi.</pre>
+  <div id="resultArea" hidden>
+    <h2>Result</h2>
+    <div class="card" style="padding:10px">
+      <div class="cmp" id="cmpWrap"><canvas id="resultCanvas" style="margin-top:0"></canvas><span class="lab" style="left:10px">Before</span><span class="lab" style="right:10px">After</span></div>
+      <div class="hint" style="text-align:center">Drag across the image to compare before / after</div>
+    </div>
+    <div class="res-actions">
+      <button class="pri full" id="saveBtn">⬇ Save to Gallery</button>
+      <button id="shareBtn">Share</button>
+      <button id="againBtn" class="ghost">New swap</button>
+    </div>
+  </div>
 
-  <h2>Result</h2>
-  <canvas id="resultCanvas" style="display:none"></canvas>
-  <button id="cmpBtn" class="alt" style="display:none">Pehle / Baad badlo</button>
-  <button id="dlBtn" style="display:none">Result save / share karo</button>
+  <div class="bar" id="goBar"><div class="in"><button id="goBtn" class="pri" disabled>Choose both photos to start</button></div></div>
 </section>
 
 <!-- ============ SETTINGS ============ -->
 <section id="settingsView" hidden>
-  <div class="top"><h1>Settings</h1><button class="alt" id="backMain">← Back</button></div>
+  <div class="top"><h1>Settings</h1><button class="icon-btn" id="backMain" aria-label="Back">←</button></div>
 
   <h2>Legal</h2>
   <div class="links">
-    <a href="legal/terms.html">📄 Terms &amp; Conditions</a>
-    <a href="legal/privacy.html">🔒 Privacy Policy</a>
-    <a href="legal/licenses.html">⚖ Model &amp; open-source licenses</a>
+    <a href="legal/terms.html">Terms &amp; Conditions</a>
+    <a href="legal/privacy.html">Privacy Policy</a>
+    <a href="legal/licenses.html">Model &amp; open-source licenses</a>
   </div>
   <div class="note" id="acceptedInfo"></div>
 
-  <h2>Processing</h2>
-  <div class="ctl">Sharpen: <span id="sharpVal">10</span>%
-    <input type="range" id="sharpRange" min="0" max="100" value="10">
+  <h2>Models</h2>
+  <div class="card">
+    <div class="ctl" style="margin:0">Custom model download URL (optional)
+      <input type="text" id="baseUrl" placeholder="https://huggingface.co/facefusion/models-3.3.0/resolve/main/"></div>
   </div>
-  <div class="ctl">Model base URL (agar default download na chale)
-    <input type="text" id="baseUrl" placeholder="https://huggingface.co/facefusion/models-3.3.0/resolve/main/">
-  </div>
-  <button class="alt" id="clearBtn">Downloaded models cache saaf karo</button>
+  <button id="clearBtn">Clear downloaded model cache</button>
 
   <h2>Privacy</h2>
   <button class="danger" id="withdrawBtn">Withdraw Terms acceptance</button>
-  <div class="note">Withdrawing returns you to the Terms screen; the app cannot be used until you accept again.</div>
+  <div class="note">Withdrawing returns you to the Terms screen. The app cannot be used until you accept again.</div>
 
   <h2>About</h2>
-  <div class="note">
-    <b>Face Swap AI</b> v1.0.0<br>
-    Developer: <b>SyedTechDeveloper</b><br>
-    On-device processing · no accounts · no ads · no analytics.<br>
-    For personal, non-commercial use only. Output carries an "AI generated" mark.
+  <div class="card">
+    <b>Face Swap AI</b> · v1.1.0<br>Developer: <b>SyedTechDeveloper</b><br>
+    <span style="color:var(--mut);font-size:13px">On-device processing · no accounts · no ads · no analytics. For personal, non-commercial use only. Every result carries an "AI generated" mark.</span>
   </div>
 </section>
+
+<!-- face chooser -->
+<div id="picker" hidden><div class="in">
+  <h1 id="pickTitle">Choose a face</h1>
+  <div class="hint" id="pickHint">Tap a face.</div>
+  <canvas id="pickCanvas" width="4" height="3"></canvas>
+  <button class="pri" id="pickOk">Use selected face</button>
+  <button id="pickAll" class="ghost" hidden>Select all faces</button>
+  <button id="pickCancel" class="ghost">Cancel</button>
+</div></div>
+<div id="toast"></div>
 
 <script src="ort/ort.min.js"></script>
 <script src="core.js"></script>
