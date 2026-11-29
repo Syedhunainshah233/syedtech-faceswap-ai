@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   apk:
@@ -51,3 +51,13 @@ jobs:
           name: FaceSwapAI-apk
           path: FaceSwapAI-SyedTechDeveloper.apk
           if-no-files-found: error
+
+      - name: Publish APK to the 'apk-latest' release (stable download link)
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-latest
+          name: Face Swap AI (latest APK)
+          body: "Debug APK for personal, non-commercial testing. Read the Terms & Privacy before use."
+          files: FaceSwapAI-SyedTechDeveloper.apk
+          make_latest: true
