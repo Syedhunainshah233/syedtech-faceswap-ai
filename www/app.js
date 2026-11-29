@@ -31,7 +31,7 @@ const status = t => { $("statusBox").textContent = t; };
 function setProg(p, t) { $("bar").style.width = p + "%"; $("pctText").textContent = Math.round(p) + "%"; if (t) status(t); }
 function setPhase(n) { for (let i = 1; i <= 4; i++) $("ph" + i).className = i < n ? "done" : i === n ? "act" : ""; }
 
-let cacheWarn = false, srcFiles = [], dstFile = null, busy = false;
+let cacheWarn = false, busy = false;
 let last = { orig: null, result: null, pos: 0 };
 try { ort.env.wasm.wasmPaths = { mjs: ORT_DIST + "ort-wasm-simd-threaded.mjs", wasm: ORT_DIST + "ort-wasm-simd-threaded.wasm" }; ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1; ort.env.wasm.proxy = true; } catch (e) {}
 
@@ -43,54 +43,74 @@ function bindRange(id, valId, key, def) {
 bindRange("matchRange", "matchVal", "fs_match"); bindRange("sharpRange", "sharpVal", "fs_sharp"); bindRange("hdRange", "hdVal", "fs_hd");
 $("baseUrl").value = store.get("fs_base") || "";
 $("keepMouth").checked = store.get("fs_mouth") !== "0"; $("keepMouth").addEventListener("change", () => store.set("fs_mouth", $("keepMouth").checked ? "1" : "0"));
-$("baseUrl").addEventListener("change", () => store.set("fs_base", $("baseUrl").value.trim()));
+$("baseUrl").addEventListener("change", () => { store.set("fs_base", $("baseUrl").value.trim()); checkResources(); });
 $("clearBtn").addEventListener("click", async () => {
-  try { await caches.delete(CACHE); toast("Model cache cleared.", "ok"); } catch (e) { toast("Could not clear cache: " + e.message, "err"); }
+  try { await caches.delete(CACHE); toast("Model cache cleared. Resources must be downloaded again.", "ok"); checkResources(); } catch (e) { toast("Could not clear cache: " + e.message, "err"); }
 });
 
-// ---------- photo pickers ----------
+// ---------- photo pickers (every photo is decoded and copied into memory right away) ----------
+let srcItems = [], dstItem = null, resReady = false;
 function refresh() {
-  const ok = srcFiles.length && dstFile && $("consent").checked;
+  const ok = srcItems.length && dstItem && $("consent").checked && resReady;
   $("goBtn").disabled = busy || !ok;
-  $("goBtn").textContent = busy ? "Working..." : !srcFiles.length || !dstFile ? "Choose both photos to start" : !$("consent").checked ? "Tick the permission box to continue" : "Swap Faces";
-  $("st1").className = srcFiles.length ? "on" : ""; $("st2").className = dstFile ? "on" : ""; $("st3").className = ok ? "on" : "";
+  $("goBtn").textContent = busy ? "Working..." : !resReady ? "Download AI resources first" : !srcItems.length || !dstItem ? "Choose both photos to start" : !$("consent").checked ? "Tick the permission box to continue" : "Swap Faces";
+  $("st1").className = srcItems.length ? "on" : ""; $("st2").className = dstItem ? "on" : ""; $("st3").className = ok ? "on" : "";
 }
-function showPick(pickId, files, tag) {
+function showPick(pickId, items, tag) {
   const pick = $(pickId); pick.querySelectorAll("img,.tag,.badge").forEach(n => n.remove());
-  if (!files.length) { pick.classList.remove("has"); pick.querySelector(".ph").hidden = false; return; }
-  const im = document.createElement("img"); im.src = URL.createObjectURL(files[0]); pick.appendChild(im);
+  if (!items.length) { pick.classList.remove("has"); pick.querySelector(".ph").hidden = false; return; }
+  const im = document.createElement("img"); im.alt = ""; im.src = items[0].thumb; pick.appendChild(im);
   const tg = document.createElement("span"); tg.className = "tag"; tg.textContent = tag; pick.appendChild(tg);
-  if (files.length > 1) { const b = document.createElement("span"); b.className = "badge"; b.textContent = files.length + " photos"; pick.appendChild(b); }
+  if (items.length > 1) { const b = document.createElement("span"); b.className = "badge"; b.textContent = items.length + " photos"; pick.appendChild(b); }
   pick.classList.add("has"); pick.querySelector(".ph").hidden = true;
 }
 function renderSrc() {
-  showPick("srcPick", srcFiles, "Face to use");
+  showPick("srcPick", srcItems, "Face to use");
   const strip = $("srcStrip"); strip.innerHTML = "";
-  srcFiles.forEach((f, i) => {
-    const d = document.createElement("div"); d.className = "thumb"; const im = document.createElement("img"); im.src = URL.createObjectURL(f); d.appendChild(im);
-    const x = document.createElement("button"); x.textContent = "✕"; x.setAttribute("aria-label", "Remove photo"); x.onclick = () => { srcFiles.splice(i, 1); renderSrc(); refresh(); }; d.appendChild(x); strip.appendChild(d);
+  srcItems.forEach((it, i) => {
+    const d = document.createElement("div"); d.className = "thumb"; const im = document.createElement("img"); im.alt = ""; im.src = it.thumb; d.appendChild(im);
+    const x = document.createElement("button"); x.type = "button"; x.textContent = "✕"; x.setAttribute("aria-label", "Remove photo"); x.onclick = () => { srcItems.splice(i, 1); renderSrc(); refresh(); }; d.appendChild(x); strip.appendChild(d);
   });
-  $("srcCount").textContent = srcFiles.length ? srcFiles.length + " / " + MAX_SRC + " photos of this person" : "";
+  $("srcCount").textContent = srcItems.length ? srcItems.length + " / " + MAX_SRC + " photos of this person" : "";
 }
-$("srcFile").addEventListener("change", e => {
-  const add = Array.from(e.target.files || []); if (!add.length) return;
-  srcFiles = srcFiles.concat(add).slice(0, MAX_SRC); e.target.value = "";
-  if (srcFiles.length >= MAX_SRC && add.length) toast("Maximum " + MAX_SRC + " photos used.");
-  renderSrc(); refresh();
+async function ingestFiles(files, max) {
+  const out = [], bad = [];
+  for (const f of files.slice(0, max)) {
+    try { out.push(await ingest(f)); } catch (e) { bad.push(f.name || "photo"); }
+  }
+  if (bad.length) toast("Could not open: " + bad.join(", ") + ". Use a JPG or PNG photo.", "err");
+  return out;
+}
+$("srcFile").addEventListener("change", async e => {
+  const files = Array.from(e.target.files || []); if (!files.length) return;
+  const room = MAX_SRC - srcItems.length; if (room <= 0) { toast("Maximum " + MAX_SRC + " photos. Remove one first."); return; }
+  status("Loading photos...");
+  const add = await ingestFiles(files, room);        // decoded + copied BEFORE the picker value is reset
+  e.target.value = "";
+  srcItems = srcItems.concat(add); if (files.length > room) toast("Maximum " + MAX_SRC + " photos used.");
+  renderSrc(); refresh(); status("Ready.");
 });
-$("dstFile").addEventListener("change", e => { const f = e.target.files[0]; if (!f) return; dstFile = f; showPick("dstPick", [f], "Target"); refresh(); });
+$("dstFile").addEventListener("change", async e => {
+  const f = e.target.files[0]; if (!f) return;
+  const r = await ingestFiles([f], 1); e.target.value = ""; if (!r.length) return;
+  dstItem = r[0]; showPick("dstPick", [dstItem], "Target"); refresh();
+});
 $("consent").addEventListener("change", refresh);
 
 // ---------- image loading ----------
-async function loadImage(file) {
+async function ingest(file) {
   let bmp;
   try { bmp = await createImageBitmap(file, { imageOrientation: "from-image" }); }
-  catch (e) { bmp = await new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = () => rej(new Error("This image could not be opened.")); im.src = URL.createObjectURL(file); }); }
-  const w0 = bmp.width, h0 = bmp.height, s = Math.min(1, MAX_SIDE / Math.max(w0, h0));
-  const c = document.createElement("canvas"); c.width = Math.round(w0 * s); c.height = Math.round(h0 * s);
+  catch (e) { bmp = await new Promise((res, rej) => { const im = new Image(), u = URL.createObjectURL(file); im.onload = () => { URL.revokeObjectURL(u); res(im); }; im.onerror = () => rej(new Error("unsupported image")); im.src = u; }); }
+  const w0 = bmp.width, h0 = bmp.height; if (!w0 || !h0) throw new Error("empty image");
+  const s = Math.min(1, MAX_SIDE / Math.max(w0, h0));
+  const c = document.createElement("canvas"); c.width = Math.max(1, Math.round(w0 * s)); c.height = Math.max(1, Math.round(h0 * s));
   const x = c.getContext("2d", { willReadFrequently: true }); x.drawImage(bmp, 0, 0, c.width, c.height);
   const id = x.getImageData(0, 0, c.width, c.height);
-  return { data: id.data, width: c.width, height: c.height };
+  const ts = Math.min(1, 360 / Math.max(c.width, c.height)), tc = document.createElement("canvas"); tc.width = Math.max(1, Math.round(c.width * ts)); tc.height = Math.max(1, Math.round(c.height * ts));
+  tc.getContext("2d").drawImage(c, 0, 0, tc.width, tc.height);
+  try { bmp.close && bmp.close(); } catch (e) {}
+  return { img: { data: id.data, width: c.width, height: c.height }, thumb: tc.toDataURL("image/jpeg", 0.85) };
 }
 function imgToCanvas(img, maxW) {
   const s = Math.min(1, (maxW || img.width) / img.width), c = document.createElement("canvas");
@@ -131,6 +151,44 @@ async function fetchModel(key, onProg) {
   throw new Error("Model download failed (" + m.file + "). Check your internet connection.\n" + errors.join("\n"));
 }
 const makeSession = buf => ort.InferenceSession.create(buf, { executionProviders: ["wasm"], graphOptimizationLevel: "extended", enableCpuMemArena: false, enableMemPattern: false });
+
+// ---------- AI resources (must be downloaded once before any swap) ----------
+const CORE = ["scrfd", "fan", "arcface", "hyper", "xseg"];
+let hdReady = false;
+const mb = b => Math.round(b / 1048576);
+async function isCached(key) {
+  try { const c = await caches.open(CACHE); for (const base of bases(MODELS[key])) if (await c.match(base + MODELS[key].file)) return true; } catch (e) {}
+  return false;
+}
+function paintRes(msg) {
+  const need = CORE.filter(k => !MODELS[k].have).reduce((s, k) => s + MODELS[k].size, 0);
+  $("resState").textContent = resReady ? "Ready ✓" : "Not downloaded"; $("resState").className = resReady ? "ok-t" : "bad-t";
+  $("resBtn").hidden = resReady; $("resBtn").disabled = busy; $("resBtn").textContent = "Download resources (about " + mb(need) + " MB)";
+  $("hdBtn").hidden = !resReady || hdReady; $("hdBtn").disabled = busy;
+  $("hdRange").disabled = !hdReady; $("hdNote").textContent = hdReady ? "Restores skin detail so the face is not blurry." : "Download the optional HD detail pack (340 MB) to enable this.";
+  $("resText").textContent = msg || (resReady ? "Everything needed is stored on your phone. Swaps work offline." : "Download the AI models once (Wi-Fi recommended, keep the app open). You can start swapping when it finishes.");
+}
+async function checkResources() {
+  for (const k of Object.keys(MODELS)) MODELS[k].have = await isCached(k);
+  resReady = CORE.every(k => MODELS[k].have); hdReady = !!MODELS.gfpgan.have; paintRes(); refresh();
+}
+async function downloadPack(keys) {
+  if (busy) return; busy = true; refresh(); paintRes("Starting download...");
+  const todo = keys.filter(k => !MODELS[k].have), total = todo.reduce((s, k) => s + MODELS[k].size, 0); let done = 0;
+  $("resTrack").hidden = false; $("resBar").style.width = "0%"; cacheWarn = false;
+  try {
+    for (const k of todo) {
+      const sz = MODELS[k].size;
+      await fetchModel(k, p => { $("resBar").style.width = ((done + p * sz) / total * 100).toFixed(1) + "%"; $("resText").textContent = "Downloading " + MODELS[k].file + "... " + mb(done + p * sz) + " / " + mb(total) + " MB"; });
+      if (!(await isCached(k))) throw new Error("Not enough free storage to save " + MODELS[k].file + ". Free about 1.5 GB on your phone and tap Download again (finished files are kept).");
+      MODELS[k].have = true; done += sz;
+    }
+    toast("Resources downloaded.", "ok");
+  } catch (e) { toast("Download stopped.", "err"); busy = false; await checkResources(); paintRes("Error: " + (e && e.message || e)); $("resTrack").hidden = true; return; }
+  busy = false; $("resTrack").hidden = true; await checkResources();
+}
+$("resBtn").addEventListener("click", () => downloadPack(CORE));
+$("hdBtn").addEventListener("click", () => downloadPack(["gfpgan"]));
 
 // ---------- face chooser (when a photo has several faces) ----------
 function chooseFaces(img, faces, title, multi) {
@@ -245,13 +303,12 @@ function upMask(m256, size) {
 async function run() {
   busy = true; refresh(); $("setupArea").hidden = true; $("goBar").hidden = true; $("resultArea").hidden = true; $("progCard").classList.add("on"); $("exprBox").style.display = "none"; $("scanCanvas").style.display = "none";
   $("progCard").scrollIntoView({ behavior: "smooth", block: "start" });
-  const hd = +$("hdRange").value / 100, match = +$("matchRange").value / 100, sharp = +$("sharpRange").value / 100, keepM = $("keepMouth").checked;
+  const hd = hdReady ? +$("hdRange").value / 100 : 0, match = +$("matchRange").value / 100, sharp = +$("sharpRange").value / 100, keepM = $("keepMouth").checked;
   const P = (a, b) => (p, t) => setProg(a + p * (b - a), t);
   let sess = null;
   try {
     setPhase(1); setProg(1, "Loading photos..."); await tick();
-    const srcs = []; for (const f of srcFiles) srcs.push(await loadImage(f));
-    const dst = await loadImage(dstFile);
+    const srcs = srcItems.map(x => x.img), dst = dstItem.img;
 
     // 1) detect faces
     let buf = await fetchModel("scrfd", p => setProg(1 + p * 3, "Downloading detector... " + Math.round(p * 100) + "%"));
@@ -408,7 +465,7 @@ $("shareBtn").addEventListener("click", async () => {
 });
 $("againBtn").addEventListener("click", () => {
   $("resultArea").hidden = true; $("progCard").classList.remove("on"); $("setupArea").hidden = false; $("goBar").hidden = false; last = { orig: null, result: null, pos: 0 };
-  srcFiles = []; dstFile = null; $("srcFile").value = ""; $("dstFile").value = ""; renderSrc(); showPick("dstPick", [], ""); refresh(); window.scrollTo({ top: 0, behavior: "smooth" });
+  srcItems = []; dstItem = null; $("srcFile").value = ""; $("dstFile").value = ""; renderSrc(); showPick("dstPick", [], ""); refresh(); window.scrollTo({ top: 0, behavior: "smooth" });
 });
 
 // ---------- terms gate, settings, navigation ----------
@@ -435,5 +492,5 @@ $("backMain").addEventListener("click", () => { location.hash = ""; });
 $("withdrawBtn").addEventListener("click", () => { try { localStorage.removeItem(KEY); localStorage.removeItem(KEY + "_at"); } catch (e) {} location.hash = ""; route(); });
 window.addEventListener("hashchange", route);
 try { if (native()) plugin("App").addListener("backButton", () => { if (!$("picker").hidden) $("pickCancel").click(); else if (location.hash === "#settings") location.hash = ""; else if (!accepted() || !$("resultArea").hidden || busy) exitApp(); else exitApp(); }); } catch (e) {}
-route(); refresh();
+route(); refresh(); checkResources();
 status(typeof ort === "undefined" ? "AI runtime failed to load." : "Ready.");

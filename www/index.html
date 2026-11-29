@@ -41,6 +41,13 @@
   </div>
 
   <div id="setupArea">
+    <div class="card" id="resCard">
+      <div class="row"><b>AI resources</b><span id="resState" style="font-size:13px"></span></div>
+      <div class="hint" id="resText" style="margin:6px 0 8px"></div>
+      <div class="track" id="resTrack" hidden><div id="resBar"></div></div>
+      <button class="pri" id="resBtn" hidden>Download resources</button>
+      <button class="ghost" id="hdBtn" hidden>Download HD detail pack (340 MB, optional)</button>
+    </div>
     <div class="steps"><span id="st1"></span><span id="st2"></span><span id="st3"></span></div>
     <div class="grid2">
       <label class="pick" id="srcPick"><input type="file" id="srcFile" accept="image/*" multiple>
@@ -54,13 +61,13 @@
 
     <div class="card" style="margin-top:14px">
       <div class="ctl" style="margin-top:0"><div class="l"><span>Skin &amp; light match</span><b id="matchVal">70%</b></div><input type="range" id="matchRange" min="0" max="100" value="70"></div>
-      <div class="ctl"><div class="l"><span>HD detail (fixes blur)</span><b id="hdVal">60%</b></div><input type="range" id="hdRange" min="0" max="100" value="60"><div class="hint">Adds extra ~340 MB download the first time. Set 0% to skip.</div></div>
+      <div class="ctl"><div class="l"><span>HD detail (fixes blur)</span><b id="hdVal">60%</b></div><input type="range" id="hdRange" min="0" max="100" value="60"><div class="hint" id="hdNote">Needs the optional HD detail pack (340 MB). Set 0% to skip.</div></div>
       <div class="ctl" style="margin-bottom:0"><div class="l"><span>Sharpness</span><b id="sharpVal">10%</b></div><input type="range" id="sharpRange" min="0" max="100" value="10"></div>
     </div>
 
     <div class="card"><label class="chk"><input type="checkbox" id="keepMouth" checked><span>Keep the natural mouth when it is open (teeth / tongue look more real)</span></label></div>
     <div class="card"><label class="chk"><input type="checkbox" id="consent"><span>These photos are mine, or every person in them has given me permission. I will not use the result for anything illegal, deceptive or harmful.</span></label></div>
-    <div class="note">First swap downloads about 750 MB of AI models, plus 340 MB for HD detail (use Wi-Fi). They are cached for next time. Needs roughly 1.6 GB of free RAM while swapping.</div>
+    <div class="note">AI resources (about 750 MB, plus 340 MB optional HD pack) are downloaded once and kept on your phone. Swapping needs roughly 1.6 GB of free RAM.</div>
   </div>
 
   <div class="card prog" id="progCard">
@@ -112,7 +119,7 @@
 
   <h2>About</h2>
   <div class="card">
-    <b>Face Swap AI</b> · v1.2.0<br>Developer: <b>SyedTechDeveloper</b><br>
+    <b>Face Swap AI</b> · v1.2.1<br>Developer: <b>SyedTechDeveloper</b><br>
     <span style="color:var(--mut);font-size:13px">On-device processing · no accounts · no ads · no analytics. For personal, non-commercial use only. Every result carries an "AI generated" mark.</span>
   </div>
 </section>
