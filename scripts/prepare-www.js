@@ -9,3 +9,7 @@ for (const f of files) {
   fs.copyFileSync(path.join(src, f), path.join(dst, f));
   console.log("copied", f);
 }
+
+// Capacitor JS runtime (needed so Capacitor.registerPlugin works in this bundler-less app)
+fs.copyFileSync(path.join(__dirname, "..", "node_modules", "@capacitor", "core", "dist", "capacitor.js"), path.join(__dirname, "..", "www", "capacitor-core.js"));
+console.log("copied capacitor-core.js");
