@@ -1,0 +1,25 @@
+{
+  "name": "syedtech-faceswap-ai",
+  "version": "1.0.0",
+  "private": true,
+  "description": "On-device face swap app (Capacitor + ONNX Runtime Web) by SyedTechDeveloper",
+  "author": "SyedTechDeveloper",
+  "scripts": {
+    "prepare:www": "node scripts/prepare-www.js",
+    "sync:docs": "node scripts/sync-docs.js",
+    "android:add": "npx cap add android",
+    "android:sync": "npm run prepare:www && npx cap sync android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^8.6.3",
+    "@capacitor/app": "^8.1.2",
+    "@capacitor/core": "^8.6.3",
+    "@capacitor/filesystem": "^8.1.6",
+    "@capacitor/share": "^8.0.3",
+    "onnxruntime-web": "1.31.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^8.6.3"
+  },
+  "license": "MIT"
+}

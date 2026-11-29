@@ -1,0 +1,238 @@
+/* Face swap core: SCRFD detect -> ArcFace embed -> inswapper_128 -> paste back.
+   Pure functions, no DOM. Works in the browser (global FS) and in Node (require).
+   Images are {data: RGBA bytes, width, height}.
+   Models are NON-COMMERCIAL research weights (InsightFace licence). */
+(function (root, factory) {
+  if (typeof module === "object" && module.exports) module.exports = factory();
+  else root.FS = factory();
+})(typeof self !== "undefined" ? self : this, function () {
+  "use strict";
+
+  const ARC = [[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366], [41.5493, 92.3655], [70.7299, 92.2041]];
+  const template = size => (size === 112 ? ARC : ARC.map(p => [p[0] + 8, p[1]]));
+
+  // least-squares similarity transform src->dst, returns [m00,m01,m02,m10,m11,m12]
+  function similarity(src, dst) {
+    const n = src.length; let mx = 0, my = 0, dx = 0, dy = 0;
+    for (let i = 0; i < n; i++) { mx += src[i][0]; my += src[i][1]; dx += dst[i][0]; dy += dst[i][1]; }
+    mx /= n; my /= n; dx /= n; dy /= n;
+    let re = 0, im = 0, den = 0;
+    for (let i = 0; i < n; i++) {
+      const sx = src[i][0] - mx, sy = src[i][1] - my, tx = dst[i][0] - dx, ty = dst[i][1] - dy;
+      re += sx * tx + sy * ty; im += sx * ty - sy * tx; den += sx * sx + sy * sy;
+    }
+    const a = re / den, b = im / den;
+    return [a, -b, dx - (a * mx - b * my), b, a, dy - (b * mx + a * my)];
+  }
+  function invert(m) {
+    const det = m[0] * m[4] - m[1] * m[3];
+    const a = m[4] / det, b = -m[1] / det, c = -m[3] / det, d = m[0] / det;
+    return [a, b, -(a * m[2] + b * m[5]), c, d, -(c * m[2] + d * m[5])];
+  }
+
+  // bilinear sample, zero outside (like cv2 BORDER_CONSTANT 0)
+  function sampleZero(img, x, y, o) {
+    const w = img.width, h = img.height, d = img.data;
+    const x0 = Math.floor(x), y0 = Math.floor(y), fx = x - x0, fy = y - y0;
+    const x1 = x0 + 1, y1 = y0 + 1;
+    const in00 = x0 >= 0 && x0 < w && y0 >= 0 && y0 < h, in10 = x1 >= 0 && x1 < w && y0 >= 0 && y0 < h;
+    const in01 = x0 >= 0 && x0 < w && y1 >= 0 && y1 < h, in11 = x1 >= 0 && x1 < w && y1 >= 0 && y1 < h;
+    const i00 = (y0 * w + x0) * 4, i10 = (y0 * w + x1) * 4, i01 = (y1 * w + x0) * 4, i11 = (y1 * w + x1) * 4;
+    for (let c = 0; c < 3; c++) {
+      const v00 = in00 ? d[i00 + c] : 0, v10 = in10 ? d[i10 + c] : 0, v01 = in01 ? d[i01 + c] : 0, v11 = in11 ? d[i11 + c] : 0;
+      o[c] = (v00 * (1 - fx) + v10 * fx) * (1 - fy) + (v01 * (1 - fx) + v11 * fx) * fy;
+    }
+  }
+  // bilinear sample, clamp to edge (cv2 BORDER_REPLICATE)
+  function sampleClamp(img, x, y, o) {
+    const w = img.width, h = img.height, d = img.data;
+    x = Math.min(Math.max(x, 0), w - 1); y = Math.min(Math.max(y, 0), h - 1);
+    const x0 = Math.floor(x), y0 = Math.floor(y), x1 = Math.min(x0 + 1, w - 1), y1 = Math.min(y0 + 1, h - 1);
+    const fx = x - x0, fy = y - y0;
+    for (let c = 0; c < 3; c++) {
+      const a = d[(y0 * w + x0) * 4 + c], b = d[(y0 * w + x1) * 4 + c], e = d[(y1 * w + x0) * 4 + c], f = d[(y1 * w + x1) * 4 + c];
+      o[c] = (a * (1 - fx) + b * fx) * (1 - fy) + (e * (1 - fx) + f * fx) * fy;
+    }
+  }
+
+  // aligned crop -> CHW float tensor, (v-mean)/std, RGB order
+  function cropTensor(img, M, size, mean, std) {
+    const IM = invert(M), out = new Float32Array(3 * size * size), o = [0, 0, 0], plane = size * size;
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
+      sampleZero(img, IM[0] * x + IM[1] * y + IM[2], IM[3] * x + IM[4] * y + IM[5], o);
+      const p = y * size + x;
+      out[p] = (o[0] - mean) / std; out[plane + p] = (o[1] - mean) / std; out[2 * plane + p] = (o[2] - mean) / std;
+    }
+    return out;
+  }
+
+  // ---------- detection (SCRFD) ----------
+  function nms(boxes, scores, thr) {
+    const order = Array.from(scores.keys()).sort((a, b) => scores[b] - scores[a]), keep = [];
+    const area = i => (boxes[i][2] - boxes[i][0] + 1) * (boxes[i][3] - boxes[i][1] + 1);
+    while (order.length) {
+      const i = order.shift(); keep.push(i);
+      for (let k = order.length - 1; k >= 0; k--) {
+        const j = order[k];
+        const xx1 = Math.max(boxes[i][0], boxes[j][0]), yy1 = Math.max(boxes[i][1], boxes[j][1]);
+        const xx2 = Math.min(boxes[i][2], boxes[j][2]), yy2 = Math.min(boxes[i][3], boxes[j][3]);
+        const inter = Math.max(0, xx2 - xx1 + 1) * Math.max(0, yy2 - yy1 + 1);
+        if (inter / (area(i) + area(j) - inter) > thr) order.splice(k, 1);
+      }
+    }
+    return keep;
+  }
+
+  async function detect(ort, session, img, thr, size) {
+    thr = thr || 0.5; size = size || 640;
+    const w = img.width, h = img.height, s = size / Math.max(w, h);
+    const nw = Math.round(w * s), nh = Math.round(h * s);
+    const pad = (0 - 127.5) / 128, plane = size * size, t = new Float32Array(3 * plane).fill(pad);
+    const rx = w / nw, ry = h / nh, o = [0, 0, 0];
+    for (let y = 0; y < nh; y++) {
+      const sy = (y + 0.5) * ry - 0.5;
+      for (let x = 0; x < nw; x++) {
+        sampleClamp(img, (x + 0.5) * rx - 0.5, sy, o);
+        const p = y * size + x;
+        t[p] = (o[0] - 127.5) / 128; t[plane + p] = (o[1] - 127.5) / 128; t[2 * plane + p] = (o[2] - 127.5) / 128;
+      }
+    }
+    const out = await session.run({ input: new ort.Tensor("float32", t, [1, 3, size, size]) });
+    const boxes = [], kpss = [], scores = [];
+    [8, 16, 32].forEach((stride, k) => {
+      const sc = out[String(k)].data, bb = out[String(k + 3)].data, kp = out[String(k + 6)].data, g = size / stride;
+      for (let i = 0; i < sc.length; i++) {
+        if (sc[i] < thr) continue;
+        const cell = i >> 1, cx = (cell % g) * stride, cy = Math.floor(cell / g) * stride;
+        boxes.push([cx - bb[i * 4] * stride, cy - bb[i * 4 + 1] * stride, cx + bb[i * 4 + 2] * stride, cy + bb[i * 4 + 3] * stride]);
+        const pts = []; for (let j = 0; j < 5; j++) pts.push([cx + kp[i * 10 + j * 2] * stride, cy + kp[i * 10 + j * 2 + 1] * stride]);
+        kpss.push(pts); scores.push(sc[i]);
+      }
+    });
+    if (!boxes.length) return null;
+    const keep = nms(boxes, scores, 0.4).sort((a, b) => {
+      const A = i => (boxes[i][2] - boxes[i][0]) * (boxes[i][3] - boxes[i][1]); return A(b) - A(a);
+    });
+    const i = keep[0];
+    return {
+      kps: kpss[i].map(p => [p[0] / s, p[1] / s]), box: boxes[i].map(v => v / s), score: scores[i], faces: keep.length
+    };
+  }
+
+  // ---------- embedding ----------
+  async function embed(ort, session, emap, img, kps) {
+    const M = similarity(kps, template(112));
+    const t = cropTensor(img, M, 112, 127.5, 127.5);
+    const out = await session.run({ input: new ort.Tensor("float32", t, [1, 3, 112, 112]) });
+    const e = Float32Array.from(out["output"] ? out["output"].data : out[Object.keys(out)[0]].data);
+    let n = 0; for (let i = 0; i < 512; i++) n += e[i] * e[i]; n = Math.sqrt(n);
+    for (let i = 0; i < 512; i++) e[i] /= n;
+    if (!emap) return e;
+    const lat = new Float32Array(512);
+    for (let i = 0; i < 512; i++) { const v = e[i], row = i * 512; for (let j = 0; j < 512; j++) lat[j] += v * emap[row + j]; }
+    let m = 0; for (let j = 0; j < 512; j++) m += lat[j] * lat[j]; m = Math.sqrt(m);
+    for (let j = 0; j < 512; j++) lat[j] /= m;
+    return lat;
+  }
+
+  // ---------- swap ----------
+  async function swap(ort, session, img, kps, latent) {
+    const M = similarity(kps, template(128));
+    const t = cropTensor(img, M, 128, 0, 255);
+    const out = await session.run({
+      target: new ort.Tensor("float32", t, [1, 3, 128, 128]),
+      source: new ort.Tensor("float32", latent, [1, 512])
+    });
+    const p = (out["output"] || out[Object.keys(out)[0]]).data, plane = 128 * 128;
+    const rgba = new Uint8ClampedArray(plane * 4);
+    for (let i = 0; i < plane; i++) for (let c = 0; c < 3; c++) {
+      const v = p[c * plane + i] * 255; rgba[i * 4 + c] = v < 0 ? 0 : v > 255 ? 255 : Math.trunc(v);
+    }
+    for (let i = 0; i < plane; i++) rgba[i * 4 + 3] = 255;
+    return { pred: { data: rgba, width: 128, height: 128 }, M };
+  }
+
+  // soft-edged paste of the 128x128 result back into the full image (returns new RGBA bytes)
+  function paste(img, pred, M, inset, feather) {
+    inset = inset == null ? 8 : inset; feather = feather || 16;
+    const w = img.width, h = img.height, out = new Uint8ClampedArray(img.data);
+    const IM = invert(M);
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    [[0, 0], [127, 0], [0, 127], [127, 127]].forEach(([u, v]) => {
+      const x = IM[0] * u + IM[1] * v + IM[2], y = IM[3] * u + IM[4] * v + IM[5];
+      x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
+    });
+    x0 = Math.max(0, Math.floor(x0) - 1); y0 = Math.max(0, Math.floor(y0) - 1);
+    x1 = Math.min(w - 1, Math.ceil(x1) + 1); y1 = Math.min(h - 1, Math.ceil(y1) + 1);
+    const o = [0, 0, 0];
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const u = M[0] * x + M[1] * y + M[2], v = M[3] * x + M[4] * y + M[5];
+      const dEdge = Math.min(u - inset, 127 - inset - u, v - inset, 127 - inset - v);
+      if (dEdge <= 0) continue;
+      let a = Math.min(1, dEdge / feather); a = a * a * (3 - 2 * a);
+      sampleClamp(pred, u, v, o);
+      const i = (y * w + x) * 4;
+      for (let c = 0; c < 3; c++) out[i + c] = a * o[c] + (1 - a) * img.data[i + c];
+    }
+    return out;
+  }
+
+  // light unsharp mask on the 128x128 result (inswapper output is soft)
+  function sharpen(pred, amount) {
+    if (!amount) return pred;
+    const w = pred.width, h = pred.height, src = pred.data, out = new Uint8ClampedArray(src);
+    const at = (x, y, c) => src[(Math.min(h - 1, Math.max(0, y)) * w + Math.min(w - 1, Math.max(0, x))) * 4 + c];
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) for (let c = 0; c < 3; c++) {
+      const blur = (4 * at(x, y, c) + 2 * (at(x - 1, y, c) + at(x + 1, y, c) + at(x, y - 1, c) + at(x, y + 1, c)) +
+        at(x - 1, y - 1, c) + at(x + 1, y - 1, c) + at(x - 1, y + 1, c) + at(x + 1, y + 1, c)) / 16;
+      const i = (y * w + x) * 4 + c; out[i] = src[i] + amount * (src[i] - blur);
+    }
+    return { data: out, width: w, height: h };
+  }
+
+  // ---------- 256px swapper (hyperswap_1a_256): no emap, model also returns a face mask ----------
+  const T256 = [[0.36167656, 0.40387734], [0.63696719, 0.40235469], [0.50019687, 0.56044219], [0.38710391, 0.72160547], [0.61507734, 0.72034453]]
+    .map(p => [p[0] * 256, p[1] * 256]);
+  async function swapHyper(ort, session, img, kps, latent) {
+    const M = similarity(kps, T256), t = cropTensor(img, M, 256, 127.5, 127.5);
+    const out = await session.run({
+      target: new ort.Tensor("float32", t, [1, 3, 256, 256]),
+      source: new ort.Tensor("float32", latent, [1, 512])
+    });
+    const o = out["output"].data, mk = out["mask"].data, plane = 256 * 256;
+    const rgba = new Uint8ClampedArray(plane * 4), mask = new Float32Array(plane);
+    for (let i = 0; i < plane; i++) {
+      for (let c = 0; c < 3; c++) rgba[i * 4 + c] = (o[c * plane + i] + 1) * 127.5;
+      rgba[i * 4 + 3] = 255; mask[i] = Math.min(1, Math.max(0, mk[i]));
+    }
+    return { pred: { data: rgba, width: 256, height: 256 }, mask, M, size: 256 };
+  }
+  function pasteHyper(img, pred, mask, M, size) {
+    const w = img.width, h = img.height, out = new Uint8ClampedArray(img.data), IM = invert(M), mx = size - 1;
+    const inset = size * 0.07, feather = size * 0.10;
+    let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+    [[0, 0], [mx, 0], [0, mx], [mx, mx]].forEach(([u, v]) => {
+      const x = IM[0] * u + IM[1] * v + IM[2], y = IM[3] * u + IM[4] * v + IM[5];
+      x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y);
+    });
+    x0 = Math.max(0, Math.floor(x0) - 1); y0 = Math.max(0, Math.floor(y0) - 1);
+    x1 = Math.min(w - 1, Math.ceil(x1) + 1); y1 = Math.min(h - 1, Math.ceil(y1) + 1);
+    const o = [0, 0, 0];
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      const u = M[0] * x + M[1] * y + M[2], v = M[3] * x + M[4] * y + M[5];
+      const dEdge = Math.min(u - inset, mx - inset - u, v - inset, mx - inset - v);
+      if (dEdge <= 0) continue;
+      let a = Math.min(1, dEdge / feather); a = a * a * (3 - 2 * a);
+      const uc = Math.min(mx, Math.max(0, u)), vc = Math.min(mx, Math.max(0, v));
+      const iu = Math.floor(uc), iv = Math.floor(vc), ju = Math.min(mx, iu + 1), jv = Math.min(mx, iv + 1), fu = uc - iu, fv = vc - iv;
+      const mm = (mask[iv * size + iu] * (1 - fu) + mask[iv * size + ju] * fu) * (1 - fv) + (mask[jv * size + iu] * (1 - fu) + mask[jv * size + ju] * fu) * fv;
+      a *= mm; if (a <= 0.003) continue;
+      sampleClamp(pred, u, v, o);
+      const i = (y * w + x) * 4;
+      for (let c = 0; c < 3; c++) out[i + c] = a * o[c] + (1 - a) * img.data[i + c];
+    }
+    return out;
+  }
+
+  return { similarity, invert, template, detect, embed, swap, swapHyper, pasteHyper, sharpen, paste, cropTensor };
+});

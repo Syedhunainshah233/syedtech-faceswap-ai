@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Face Swap AI</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ============ TERMS GATE ============ -->
+<section id="gateView" hidden>
+  <h1>Welcome — Terms &amp; Conditions</h1>
+  <div class="note">Face Swap AI by <b>SyedTechDeveloper</b>. Please read and accept before using the app.</div>
+  <div class="warn">
+    <b>You must NOT use this app:</b>
+    <ul>
+      <li>for any crime, fraud, scam, blackmail, harassment or threats;</li>
+      <li>to swap or use anyone's face <b>without that person's clear permission</b>;</li>
+      <li>to impersonate a real person, fake an ID, or mislead others (fake news, fake political content);</li>
+      <li>to make sexual, abusive or humiliating content, or any content involving minors;</li>
+      <li>to remove the "AI generated" mark and pass the result off as real.</li>
+    </ul>
+    <p style="margin:8px 0 0"><b>Roman Urdu:</b> Is app ko kisi jurm, dhoke, blackmail, bina ijazat kisi ka chehra lagane, ya kisi ko badnaam / gumrah karne ke liye istemal karna mana hai. Har chehre wale shakhs ki ijazat zaroori hai. Zimmedari sirf aap ki hogi.</p>
+  </div>
+  <p class="note">Everything runs on your phone. Photos are not uploaded. Read the full documents:</p>
+  <div class="links">
+    <a href="legal/terms.html">📄 Terms &amp; Conditions</a>
+    <a href="legal/privacy.html">🔒 Privacy Policy</a>
+  </div>
+  <label class="agree"><input type="checkbox" id="gateCheck"> I am 18 or older, I have read and accept the Terms &amp; Conditions and Privacy Policy, and I will only use this app lawfully and with the permission of every person whose face I use.</label>
+  <button id="gateAccept" disabled>I Accept</button>
+  <button id="gateExit" class="alt">Decline / Exit</button>
+</section>
+
+<!-- ============ MAIN ============ -->
+<section id="mainView" hidden>
+  <div class="top"><h1>Face Swap AI</h1><button class="alt" id="openSettings">⚙ Settings</button></div>
+  <div class="note">
+    SCRFD (detect) + ArcFace (identity) + hyperswap 256px (swap). Sab kuch phone par chalta hai, photos upload nahi hoti.<br>
+    <b>Pehli baar ~580 MB models download honge</b> (Wi-Fi use karo), phir cache mein rehte hain.<br>
+    Models <b>sirf personal / research</b> use ke liye hain (non-commercial licence).
+  </div>
+
+  <label class="pick">1) SOURCE photo (jis ka chehra lena hai)
+    <input type="file" id="srcFile" accept="image/*"><img id="srcPrev">
+  </label>
+  <label class="pick">2) TARGET photo (jis par lagana hai)
+    <input type="file" id="dstFile" accept="image/*"><img id="dstPrev">
+  </label>
+
+  <div class="consent">
+    <label><input type="checkbox" id="consent"> Yeh photos meri apni hain, ya har shakhs ne ijazat di hai. Main isse koi galat / ghair-qanooni kaam nahi karunga.</label>
+  </div>
+
+  <button id="goBtn" disabled>Scan + Swap karo</button>
+  <div class="barWrap" id="barWrap"><div id="bar"></div></div>
+  <div id="pctText">0%</div>
+  <div id="statusBox">Loading...</div>
+
+  <h2>Scanning</h2>
+  <canvas id="scanCanvas" width="4" height="3"></canvas>
+  <pre id="exprBox">Scan report yahan aayegi.</pre>
+
+  <h2>Result</h2>
+  <canvas id="resultCanvas" style="display:none"></canvas>
+  <button id="cmpBtn" class="alt" style="display:none">Pehle / Baad badlo</button>
+  <button id="dlBtn" style="display:none">Result save / share karo</button>
+</section>
+
+<!-- ============ SETTINGS ============ -->
+<section id="settingsView" hidden>
+  <div class="top"><h1>Settings</h1><button class="alt" id="backMain">← Back</button></div>
+
+  <h2>Legal</h2>
+  <div class="links">
+    <a href="legal/terms.html">📄 Terms &amp; Conditions</a>
+    <a href="legal/privacy.html">🔒 Privacy Policy</a>
+    <a href="legal/licenses.html">⚖ Model &amp; open-source licenses</a>
+  </div>
+  <div class="note" id="acceptedInfo"></div>
+
+  <h2>Processing</h2>
+  <div class="ctl">Sharpen: <span id="sharpVal">10</span>%
+    <input type="range" id="sharpRange" min="0" max="100" value="10">
+  </div>
+  <div class="ctl">Model base URL (agar default download na chale)
+    <input type="text" id="baseUrl" placeholder="https://huggingface.co/facefusion/models-3.3.0/resolve/main/">
+  </div>
+  <button class="alt" id="clearBtn">Downloaded models cache saaf karo</button>
+
+  <h2>Privacy</h2>
+  <button class="danger" id="withdrawBtn">Withdraw Terms acceptance</button>
+  <div class="note">Withdrawing returns you to the Terms screen; the app cannot be used until you accept again.</div>
+
+  <h2>About</h2>
+  <div class="note">
+    <b>Face Swap AI</b> v1.0.0<br>
+    Developer: <b>SyedTechDeveloper</b><br>
+    On-device processing · no accounts · no ads · no analytics.<br>
+    For personal, non-commercial use only. Output carries an "AI generated" mark.
+  </div>
+</section>
+
+<script src="ort/ort.min.js"></script>
+<script src="core.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

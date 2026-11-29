@@ -1,0 +1,30 @@
+:root{color-scheme:dark}
+*{-webkit-tap-highlight-color:transparent}
+body{font-family:system-ui,sans-serif;margin:0 auto;padding:16px;padding-top:calc(16px + env(safe-area-inset-top));background:#111;color:#eee;max-width:560px;line-height:1.4}
+[hidden]{display:none!important}
+h1{font-size:20px;margin:4px 0 8px} h2{font-size:15px;margin:16px 0 4px}
+.top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.top button{width:auto;padding:8px 14px;font-size:14px;margin:0}
+.note{font-size:13px;color:#9ca3af;background:#1b1b1b;border-radius:8px;padding:8px 10px;margin:8px 0;line-height:1.45}
+.warn{font-size:14px;color:#fde68a;background:#3a2f0b;border:1px solid #92722b;border-radius:10px;padding:10px 12px;margin:10px 0}
+.warn ul{margin:6px 0 0;padding-left:20px}
+label.pick{display:block;border:2px dashed #555;border-radius:12px;padding:14px;margin:10px 0;text-align:center}
+label.pick img{max-width:100%;max-height:160px;display:block;margin:8px auto 0;border-radius:8px}
+button{width:100%;padding:14px;font-size:16px;border:0;border-radius:10px;background:#3b82f6;color:#fff;margin:8px 0}
+button.alt{background:#374151}
+button.danger{background:#7f1d1d}
+button:disabled{background:#444;color:#888}
+canvas{width:100%;border-radius:10px;margin-top:6px;display:block}
+#statusBox{font-size:14px;color:#9ca3af;min-height:20px;margin-top:6px;white-space:pre-wrap}
+pre{background:#1b1b1b;border-radius:8px;padding:8px;font-size:12.5px;white-space:pre-wrap;margin:4px 0}
+.consent{font-size:14px;margin:10px 0}
+.consent input,.agree input{width:20px;height:20px;vertical-align:middle;margin-right:6px}
+.agree{font-size:14px;margin:14px 0}
+a{color:#7cb6ff}
+.ctl{margin:12px 0;font-size:14px} .ctl select,.ctl input[type=text],.ctl input[type=range]{width:100%;margin-top:4px;box-sizing:border-box}
+select,input[type=text]{padding:8px;border-radius:8px;background:#222;color:#eee;border:1px solid #444}
+input[type=file]{display:none}
+.links a{display:block;padding:12px;background:#1b1b1b;border-radius:10px;margin:6px 0;text-decoration:none}
+.barWrap{height:12px;background:#2a2a2a;border-radius:8px;overflow:hidden;margin-top:8px;display:none}
+#bar{height:100%;width:0;background:linear-gradient(90deg,#22c55e,#3b82f6);transition:width .15s}
+#pctText{font-size:13px;color:#9ca3af;text-align:right;display:none}

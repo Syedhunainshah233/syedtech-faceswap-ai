@@ -1,0 +1,11 @@
+{
+  "appId": "com.syedtechdeveloper.faceswap",
+  "appName": "Face Swap AI",
+  "webDir": "www",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": false
+  }
+}
