@@ -58,7 +58,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: apk-latest
-          name: Face Swap AI (latest APK)
+          name: Face Mask AI (latest APK)
           body: "Debug APK for personal, non-commercial testing. Read the Terms & Privacy before use."
           files: FaceSwapAI-SyedTechDeveloper.apk
           make_latest: true

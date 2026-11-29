@@ -1,4 +1,4 @@
-# Face Swap AI — by SyedTechDeveloper
+# Face Mask AI — by SyedTechDeveloper
 
 On-device Android face-swap app (Capacitor + ONNX Runtime Web). Photos never leave the phone.
 

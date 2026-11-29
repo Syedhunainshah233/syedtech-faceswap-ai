@@ -84,7 +84,7 @@
     return keep;
   }
 
-  async function detectAll(ort, session, img, thr, size) {
+  async function detectScale(ort, session, img, thr, size) {
     thr = thr || 0.5; size = size || 640;
     const w = img.width, h = img.height, s = size / Math.max(w, h);
     const nw = Math.round(w * s), nh = Math.round(h * s);
@@ -117,6 +117,23 @@
     return keep.map(i => ({
       kps: kpss[i].map(p => [p[0] / s, p[1] / s]), box: boxes[i].map(v => v / s), score: scores[i], faces: keep.length
     }));
+  }
+  // Multi-scale search: SCRFD misses very large (close-up) faces at its normal 640px input, so also look at 320 and 160px and merge.
+  async function detectAll(ort, session, img, thr, size) {
+    const sizes = size ? [size] : [640, 320, 160], all = [];
+    for (const sz of sizes) { const r = await detectScale(ort, session, img, thr, sz); if (r) all.push(...r); }
+    if (!all.length) return null;
+    all.sort((a, b) => b.score - a.score);
+    const keep = [], inter = (a, b) => Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])) * Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
+    const area = b => Math.max(1, (b[2] - b[0]) * (b[3] - b[1]));
+    for (const f of all) {
+      let dup = false;
+      for (const k of keep) { const i = inter(f.box, k.box); if (i / (area(f.box) + area(k.box) - i) > 0.35 || i / area(f.box) > 0.6) { dup = true; break; } }   // same face, or a fragment inside a bigger face
+      if (!dup) keep.push(f);
+    }
+    keep.sort((a, b) => area(b.box) - area(a.box));      // biggest face first
+    keep.forEach(f => { f.faces = keep.length; });
+    return keep;
   }
   async function detect(ort, session, img, thr, size) {
     const all = await detectAll(ort, session, img, thr, size);

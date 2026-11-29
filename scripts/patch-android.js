@@ -32,5 +32,5 @@ if (fs.existsSync(resSrc)) copyDir(resSrc, resDst);
 const fgXml = path.join(resDst, "drawable-v24/ic_launcher_foreground.xml");
 if (fs.existsSync(fgXml)) fs.unlinkSync(fgXml);
 const bg = path.join(resDst, "values/ic_launcher_background.xml");
-fs.writeFileSync(bg, '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#0B0D12</color>\n</resources>\n');
+fs.writeFileSync(bg, '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#000000</color>\n</resources>\n');
 console.log("android project patched");

@@ -437,7 +437,7 @@ const blobB64 = b => new Promise((res, rej) => { const fr = new FileReader(); fr
 const fname = () => "FaceSwapAI_" + new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14) + ".png";
 async function shareNative(b64, name) {
   const w = await plugin("Filesystem").writeFile({ path: name, data: b64, directory: "CACHE" });
-  await plugin("Share").share({ title: "Face Swap AI", url: w.uri, dialogTitle: "Share result" });
+  await plugin("Share").share({ title: "Face Mask AI", url: w.uri, dialogTitle: "Share result" });
 }
 $("saveBtn").addEventListener("click", async () => {
   if (!last.result) return; const btn = $("saveBtn"); btn.disabled = true;

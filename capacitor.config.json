@@ -1,6 +1,6 @@
 {
   "appId": "com.syedtechdeveloper.faceswap",
-  "appName": "Face Swap AI",
+  "appName": "Face Mask AI",
   "webDir": "www",
   "server": {
     "androidScheme": "https"

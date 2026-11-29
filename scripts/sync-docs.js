@@ -11,8 +11,8 @@ for (const f of fs.readdirSync(from)) {
 const repo = process.env.GITHUB_REPOSITORY || "Syedhunainshah233/syedtech-faceswap-ai";
 const apk = `https://github.com/${repo}/releases/latest/download/FaceSwapAI-SyedTechDeveloper.apk`;
 fs.writeFileSync(path.join(to, "index.html"), `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Face Swap AI — SyedTechDeveloper</title><link rel="stylesheet" href="legal.css"></head><body>
-<h1>Face Swap AI</h1><p class="meta">Developer: <b>SyedTechDeveloper</b></p>
+<title>Face Mask AI — SyedTechDeveloper</title><link rel="stylesheet" href="legal.css"></head><body>
+<h1>Face Mask AI</h1><p class="meta">Developer: <b>SyedTechDeveloper</b></p>
 <p>On-device face-swap app for Android. Photos are processed on your phone and never uploaded.</p>
 <div class="box"><b>Use responsibly:</b> only with your own face or with clear permission. No crime, fraud, impersonation or harassment. Personal, non-commercial use only (the AI models are research-licensed).</div>
 <h2>Download</h2>
