@@ -44,11 +44,13 @@
     <div class="steps"><span id="st1"></span><span id="st2"></span><span id="st3"></span></div>
     <div class="grid2">
       <label class="pick" id="srcPick"><input type="file" id="srcFile" accept="image/*" multiple>
-        <div class="ph"><i>🙂</i><b>1. Face to use</b><span>Tap to choose<br>(up to 3 photos)</span></div></label>
+        <div class="ph"><i>🙂</i><b>1. Face to use</b><span>Tap to add photos<br>(up to 8)</span></div></label>
       <label class="pick" id="dstPick"><input type="file" id="dstFile" accept="image/*">
         <div class="ph"><i>🖼</i><b>2. Target photo</b><span>The photo to put the face on</span></div></label>
     </div>
-    <div class="hint">Tip: use clear, front-facing, well-lit photos. Adding 2–3 photos of the same person improves likeness.</div>
+    <div id="srcStrip" class="strip"></div>
+    <div class="hint" id="srcCount"></div>
+    <div class="hint">Tip: add several photos of the same person (front, slight left/right, different light). More photos = better likeness and accuracy.</div>
 
     <div class="card" style="margin-top:14px">
       <div class="ctl" style="margin-top:0"><div class="l"><span>Skin &amp; light match</span><b id="matchVal">70%</b></div><input type="range" id="matchRange" min="0" max="100" value="70"></div>
@@ -56,8 +58,9 @@
       <div class="ctl" style="margin-bottom:0"><div class="l"><span>Sharpness</span><b id="sharpVal">10%</b></div><input type="range" id="sharpRange" min="0" max="100" value="10"></div>
     </div>
 
+    <div class="card"><label class="chk"><input type="checkbox" id="keepMouth" checked><span>Keep the natural mouth when it is open (teeth / tongue look more real)</span></label></div>
     <div class="card"><label class="chk"><input type="checkbox" id="consent"><span>These photos are mine, or every person in them has given me permission. I will not use the result for anything illegal, deceptive or harmful.</span></label></div>
-    <div class="note">First swap downloads about 580 MB of AI models, plus 340 MB for HD detail (use Wi-Fi). They are cached for next time. Needs roughly 1.6 GB of free RAM while swapping.</div>
+    <div class="note">First swap downloads about 750 MB of AI models, plus 340 MB for HD detail (use Wi-Fi). They are cached for next time. Needs roughly 1.6 GB of free RAM while swapping.</div>
   </div>
 
   <div class="card prog" id="progCard">
@@ -109,7 +112,7 @@
 
   <h2>About</h2>
   <div class="card">
-    <b>Face Swap AI</b> · v1.1.0<br>Developer: <b>SyedTechDeveloper</b><br>
+    <b>Face Swap AI</b> · v1.2.0<br>Developer: <b>SyedTechDeveloper</b><br>
     <span style="color:var(--mut);font-size:13px">On-device processing · no accounts · no ads · no analytics. For personal, non-commercial use only. Every result carries an "AI generated" mark.</span>
   </div>
 </section>

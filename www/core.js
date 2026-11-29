@@ -56,12 +56,13 @@
   }
 
   // aligned crop -> CHW float tensor, (v-mean)/std, RGB order
-  function cropTensor(img, M, size, mean, std) {
+  function cropTensor(img, M, size, mean, std, bgr) {
     const IM = invert(M), out = new Float32Array(3 * size * size), o = [0, 0, 0], plane = size * size;
     for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) {
       sampleZero(img, IM[0] * x + IM[1] * y + IM[2], IM[3] * x + IM[4] * y + IM[5], o);
       const p = y * size + x;
-      out[p] = (o[0] - mean) / std; out[plane + p] = (o[1] - mean) / std; out[2 * plane + p] = (o[2] - mean) / std;
+      if (bgr) { out[p] = (o[2] - mean) / std; out[plane + p] = (o[1] - mean) / std; out[2 * plane + p] = (o[0] - mean) / std; }
+      else { out[p] = (o[0] - mean) / std; out[plane + p] = (o[1] - mean) / std; out[2 * plane + p] = (o[2] - mean) / std; }
     }
     return out;
   }
@@ -211,6 +212,49 @@
     }
     return { pred: { data: rgba, width: 256, height: 256 }, mask, M, size: 256 };
   }
+  // ---------- 68-point landmarks (2DFAN4): better alignment at any angle, mouth-open + pose analysis ----------
+  async function landmarks68(ort, session, img, box) {
+    const bw = box[2] - box[0], bh = box[3] - box[1], sc = 195 / Math.max(1, Math.max(bw, bh));
+    const M = [sc, 0, (256 - (box[2] + box[0]) * sc) * 0.5, 0, sc, (256 - (box[3] + box[1]) * sc) * 0.5];
+    const t = cropTensor(img, M, 256, 0, 255, true), IM = invert(M);
+    const out = await session.run({ input: new ort.Tensor("float32", t, [1, 3, 256, 256]) });
+    const lm = out["landmarks"].data, pts = [];
+    for (let i = 0; i < 68; i++) { const u = lm[i * 3] / 64 * 256, v = lm[i * 3 + 1] / 64 * 256; pts.push([IM[0] * u + IM[1] * v + IM[2], IM[3] * u + IM[4] * v + IM[5]]); }
+    return pts;
+  }
+  const mean2 = (pts, a, b) => { let x = 0, y = 0; for (let i = a; i < b; i++) { x += pts[i][0]; y += pts[i][1]; } return [x / (b - a), y / (b - a)]; };
+  function kps5From68(p) { return [mean2(p, 36, 42), mean2(p, 42, 48), p[30].slice(), p[48].slice(), p[54].slice()]; }
+  function analyzePose(p) {
+    const le = mean2(p, 36, 42), re = mean2(p, 42, 48), nose = p[30], mid = [(le[0] + re[0]) / 2, (le[1] + re[1]) / 2];
+    const ex = re[0] - le[0], ey = re[1] - le[1], io = Math.hypot(ex, ey) || 1, ux = ex / io, uy = ey / io, vx = -uy, vy = ux;
+    const roll = Math.atan2(ey, ex) * 180 / Math.PI;
+    const r = ((nose[0] - mid[0]) * ux + (nose[1] - mid[1]) * uy) / io;                 // sideways nose offset
+    const yaw = Math.sign(r) * Math.asin(Math.min(1, Math.abs(r) / 0.85)) * 180 / Math.PI;
+    const mm = [(p[48][0] + p[54][0]) / 2, (p[48][1] + p[54][1]) / 2];
+    const dn = ((nose[0] - mid[0]) * vx + (nose[1] - mid[1]) * vy) / io, dm = ((mm[0] - mid[0]) * vx + (mm[1] - mid[1]) * vy) / io;
+    const pitchDev = dm > 0.1 ? dn / dm - 0.65 : 0;                                      // 0 = frontal view
+    const d = (a, b) => Math.hypot(p[a][0] - p[b][0], p[a][1] - p[b][1]);
+    const mouth = ((d(61, 67) + d(62, 66) + d(63, 65)) / 3) / Math.max(1, d(60, 64));    // inner-lip gap / mouth width
+    return { roll, yaw, pitchDev, mouth };
+  }
+  // ---------- occlusion / face-region mask (XSeg): keeps hair, hands, glasses, hats from the original ----------
+  function gauss(a, size, sigma) {
+    const R = Math.ceil(sigma * 3), k = []; let s = 0; for (let i = -R; i <= R; i++) { const v = Math.exp(-i * i / (2 * sigma * sigma)); k.push(v); s += v; } for (let i = 0; i < k.length; i++) k[i] /= s;
+    const tmp = new Float32Array(a.length), out = new Float32Array(a.length);
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) { let v = 0; for (let i = -R; i <= R; i++) v += a[y * size + Math.min(size - 1, Math.max(0, x + i))] * k[i + R]; tmp[y * size + x] = v; }
+    for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) { let v = 0; for (let i = -R; i <= R; i++) v += tmp[Math.min(size - 1, Math.max(0, y + i)) * size + x] * k[i + R]; out[y * size + x] = v; }
+    return out;
+  }
+  async function occlusion(ort, session, img, M) {
+    const t = cropTensor(img, M, 256, 0, 255, true), plane = 256 * 256, nhwc = new Float32Array(plane * 3);
+    for (let i = 0; i < plane; i++) for (let c = 0; c < 3; c++) nhwc[i * 3 + c] = t[c * plane + i];
+    const out = await session.run({ input: new ort.Tensor("float32", nhwc, [1, 256, 256, 3]) });
+    const o = (out["output"] || out[Object.keys(out)[0]]).data, m = new Float32Array(plane);
+    for (let i = 0; i < plane; i++) m[i] = Math.min(1, Math.max(0, o[i]));
+    const b = gauss(m, 256, 5); for (let i = 0; i < plane; i++) b[i] = (Math.min(1, Math.max(0.5, b[i])) - 0.5) * 2;
+    return b;
+  }
+
   // ---------- face restoration (GFPGAN 1.4, 512px) : removes blur / adds detail ----------
   const TFFHQ = [[0.37691676, 0.46864664], [0.62285697, 0.46912813], [0.50123859, 0.61331904], [0.39308822, 0.72541100], [0.61150205, 0.72490465]].map(p => [p[0] * 512, p[1] * 512]);
   async function enhance(ort, session, img, kps) {
@@ -264,5 +308,5 @@
     return out;
   }
 
-  return { similarity, invert, template, detect, detectAll, enhance, embed, swap, swapHyper, pasteHyper, sharpen, paste, cropTensor };
+  return { similarity, invert, template, detect, detectAll, enhance, landmarks68, kps5From68, analyzePose, occlusion, embed, swap, swapHyper, pasteHyper, sharpen, paste, cropTensor };
 });

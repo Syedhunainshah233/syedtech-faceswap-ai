@@ -6,6 +6,9 @@ const MODELS = {
   scrfd:   { file: "scrfd_2.5g.onnx",        size: 3295067 },
   arcface: { file: "arcface_w600k_r50.onnx", size: 174388474 },
   gfpgan:  { file: "gfpgan_1.4.onnx",        size: 340299087 },
+  fan:     { file: "2dfan4.onnx",            size: 97904803 },
+  xseg:    { file: "xseg_1.onnx",            size: 70324286,
+             bases: ["https://huggingface.co/facefusion/models-3.1.0/resolve/main/", GH + "models-3.1.0/"] },
   hyper:   { file: "hyperswap_1a_256.onnx",  size: 402742682,
              bases: ["https://huggingface.co/facefusion/models-3.3.0/resolve/main/", GH + "models-3.3.0/"] }
 };
@@ -39,6 +42,7 @@ function bindRange(id, valId, key, def) {
 }
 bindRange("matchRange", "matchVal", "fs_match"); bindRange("sharpRange", "sharpVal", "fs_sharp"); bindRange("hdRange", "hdVal", "fs_hd");
 $("baseUrl").value = store.get("fs_base") || "";
+$("keepMouth").checked = store.get("fs_mouth") !== "0"; $("keepMouth").addEventListener("change", () => store.set("fs_mouth", $("keepMouth").checked ? "1" : "0"));
 $("baseUrl").addEventListener("change", () => store.set("fs_base", $("baseUrl").value.trim()));
 $("clearBtn").addEventListener("click", async () => {
   try { await caches.delete(CACHE); toast("Model cache cleared.", "ok"); } catch (e) { toast("Could not clear cache: " + e.message, "err"); }
@@ -59,10 +63,20 @@ function showPick(pickId, files, tag) {
   if (files.length > 1) { const b = document.createElement("span"); b.className = "badge"; b.textContent = files.length + " photos"; pick.appendChild(b); }
   pick.classList.add("has"); pick.querySelector(".ph").hidden = true;
 }
+function renderSrc() {
+  showPick("srcPick", srcFiles, "Face to use");
+  const strip = $("srcStrip"); strip.innerHTML = "";
+  srcFiles.forEach((f, i) => {
+    const d = document.createElement("div"); d.className = "thumb"; const im = document.createElement("img"); im.src = URL.createObjectURL(f); d.appendChild(im);
+    const x = document.createElement("button"); x.textContent = "✕"; x.setAttribute("aria-label", "Remove photo"); x.onclick = () => { srcFiles.splice(i, 1); renderSrc(); refresh(); }; d.appendChild(x); strip.appendChild(d);
+  });
+  $("srcCount").textContent = srcFiles.length ? srcFiles.length + " / " + MAX_SRC + " photos of this person" : "";
+}
 $("srcFile").addEventListener("change", e => {
-  const f = Array.from(e.target.files || []).slice(0, 3); if (!f.length) return;
-  srcFiles = f; showPick("srcPick", f, "Face to use"); refresh();
-  if (e.target.files.length > 3) toast("Using the first 3 photos.");
+  const add = Array.from(e.target.files || []); if (!add.length) return;
+  srcFiles = srcFiles.concat(add).slice(0, MAX_SRC); e.target.value = "";
+  if (srcFiles.length >= MAX_SRC && add.length) toast("Maximum " + MAX_SRC + " photos used.");
+  renderSrc(); refresh();
 });
 $("dstFile").addEventListener("change", e => { const f = e.target.files[0]; if (!f) return; dstFile = f; showPick("dstPick", [f], "Target"); refresh(); });
 $("consent").addEventListener("change", refresh);
@@ -171,16 +185,20 @@ async function scanAnimate(img, det, label) {
     if (k >= 1) break;
   }
 }
-function report(name, d) {
-  const [le, re, nose] = d.kps, fw = Math.round(d.box[2] - d.box[0]), fh = Math.round(d.box[3] - d.box[1]);
-  const roll = Math.atan2(re[1] - le[1], re[0] - le[0]) * 180 / Math.PI, yaw = (nose[0] - le[0]) / (re[0] - le[0]);
-  const turn = Math.abs(yaw - 0.5) < 0.12 ? "frontal" : Math.abs(yaw - 0.5) < 0.25 ? "slightly turned" : "strongly turned";
-  const w = [];
+const MOUTH_OPEN = 0.22, MAX_SRC = 8;
+function report(name, d, isSource) {
+  const fw = Math.round(d.box[2] - d.box[0]), fh = Math.round(d.box[3] - d.box[1]), a = d.pose, w = [];
+  const turn = Math.abs(a.yaw) < 12 ? "facing front" : "turned " + (a.yaw > 0 ? "right" : "left") + " ~" + Math.abs(Math.round(a.yaw)) + "°";
+  const ud = Math.abs(a.pitchDev) < 0.1 ? "level" : "strong up/down angle";
+  const mouth = a.mouth > MOUTH_OPEN ? "mouth open" : "mouth closed";
   if (d.score < 0.6) w.push("low detection confidence");
   if (fw < 90) w.push("small face (" + fw + "px), result may look soft");
-  if (Math.abs(roll) > 25) w.push("head is tilted a lot");
-  if (Math.abs(yaw - 0.5) >= 0.25) w.push("face is strongly turned");
-  return "[" + name + "] " + fw + "x" + fh + " px · confidence " + Math.round(d.score * 100) + "% · " + turn + " · tilt " + roll.toFixed(0) + "°" + (w.length ? "\n  Note: " + w.join("; ") : "");
+  if (Math.abs(a.roll) > 25) w.push("head is tilted sideways");
+  if (Math.abs(a.yaw) > 45) w.push("face is turned a lot; a more frontal photo gives a better result");
+  else if (isSource && Math.abs(a.yaw) > 30) w.push("a frontal source photo gives the best likeness");
+  if (Math.abs(a.pitchDev) >= 0.15) w.push("strong up/down angle");
+  if (!d.lmOk) w.push("fine landmarks unreliable, using basic alignment");
+  return "[" + name + "] " + fw + "x" + fh + " px · " + turn + " · " + ud + " · " + mouth + " · tilt " + a.roll.toFixed(0) + "°" + (w.length ? "\n  Note: " + w.join("; ") : "");
 }
 function explain(e) {
   const m = String(e && e.message || e);
@@ -188,11 +206,46 @@ function explain(e) {
   return m;
 }
 
+// ---------- landmarks / masks helpers ----------
+async function refineFace(sess, img, f) {
+  try {
+    const lm = await FS.landmarks68(ort, sess, img, f.box), k5 = FS.kps5From68(lm), bw = f.box[2] - f.box[0];
+    const dev = k5.reduce((s, p, i) => s + Math.hypot(p[0] - f.kps[i][0], p[1] - f.kps[i][1]), 0) / 5;
+    f.lm = lm; f.lmOk = dev < 0.22 * bw; f.k = f.lmOk ? k5 : f.kps; f.pose = FS.analyzePose(lm);
+  } catch (e) { f.lm = null; f.lmOk = false; f.k = f.kps; f.pose = FS.analyzePose(syntheticLm(f.kps)); }
+}
+function syntheticLm(k) { const p = []; for (let i = 0; i < 68; i++) p.push([0, 0]); const set = (a, b, q) => { for (let i = a; i < b; i++) p[i] = q.slice(); }; set(36, 42, k[0]); set(42, 48, k[1]); p[30] = k[2].slice(); p[48] = k[3].slice(); p[54] = k[4].slice(); for (const i of [60, 61, 62, 63, 64, 65, 66, 67]) p[i] = [(k[3][0] + k[4][0]) / 2, (k[3][1] + k[4][1]) / 2]; return p; }
+function keepMouth(cur, orig, lm, faceW) {
+  // paste the original (target) inner-mouth back so teeth / tongue of an open mouth stay natural
+  const poly = [60, 61, 62, 63, 64, 65, 66, 67].map(i => lm[i]), cx = poly.reduce((s, p) => s + p[0], 0) / 8, cy = poly.reduce((s, p) => s + p[1], 0) / 8;
+  const sh = poly.map(p => [cx + (p[0] - cx) * 0.88, cy + (p[1] - cy) * 0.88]);
+  const pad = Math.ceil(faceW * 0.2), xs = sh.map(p => p[0]), ys = sh.map(p => p[1]);
+  const x0 = Math.max(0, Math.floor(Math.min(...xs) - pad)), y0 = Math.max(0, Math.floor(Math.min(...ys) - pad));
+  const x1 = Math.min(cur.width, Math.ceil(Math.max(...xs) + pad)), y1 = Math.min(cur.height, Math.ceil(Math.max(...ys) + pad));
+  const w = x1 - x0, h = y1 - y0; if (w < 4 || h < 4) return cur;
+  const c = document.createElement("canvas"); c.width = w; c.height = h; const x = c.getContext("2d");
+  x.filter = "blur(" + Math.max(1, faceW * 0.018).toFixed(1) + "px)"; x.fillStyle = "#fff"; x.beginPath();
+  sh.forEach((p, i) => i ? x.lineTo(p[0] - x0, p[1] - y0) : x.moveTo(p[0] - x0, p[1] - y0)); x.closePath(); x.fill();
+  const m = x.getImageData(0, 0, w, h).data, out = new Uint8ClampedArray(cur.data);
+  for (let yy = 0; yy < h; yy++) for (let xx = 0; xx < w; xx++) {
+    const a = m[(yy * w + xx) * 4 + 3] / 255; if (a < 0.01) continue; const i = ((y0 + yy) * cur.width + x0 + xx) * 4;
+    for (let k = 0; k < 3; k++) out[i + k] = cur.data[i + k] * (1 - a) + orig.data[i + k] * a;
+  }
+  return { data: out, width: cur.width, height: cur.height };
+}
+function upMask(m256, size) {
+  const o = new Float32Array(size * size), s = 255 / (size - 1);
+  for (let y = 0; y < size; y++) { const fy = y * s, y0 = Math.floor(fy), y1 = Math.min(255, y0 + 1), ty = fy - y0;
+    for (let x = 0; x < size; x++) { const fx = x * s, x0 = Math.floor(fx), x1 = Math.min(255, x0 + 1), tx = fx - x0;
+      o[y * size + x] = (m256[y0 * 256 + x0] * (1 - tx) + m256[y0 * 256 + x1] * tx) * (1 - ty) + (m256[y1 * 256 + x0] * (1 - tx) + m256[y1 * 256 + x1] * tx) * ty; } }
+  return o;
+}
+
 // ---------- main swap ----------
 async function run() {
   busy = true; refresh(); $("setupArea").hidden = true; $("goBar").hidden = true; $("resultArea").hidden = true; $("progCard").classList.add("on"); $("exprBox").style.display = "none"; $("scanCanvas").style.display = "none";
   $("progCard").scrollIntoView({ behavior: "smooth", block: "start" });
-  const hd = +$("hdRange").value / 100, match = +$("matchRange").value / 100, sharp = +$("sharpRange").value / 100;
+  const hd = +$("hdRange").value / 100, match = +$("matchRange").value / 100, sharp = +$("sharpRange").value / 100, keepM = $("keepMouth").checked;
   const P = (a, b) => (p, t) => setProg(a + p * (b - a), t);
   let sess = null;
   try {
@@ -200,64 +253,89 @@ async function run() {
     const srcs = []; for (const f of srcFiles) srcs.push(await loadImage(f));
     const dst = await loadImage(dstFile);
 
-    // 1) detect
+    // 1) detect faces
     let buf = await fetchModel("scrfd", p => setProg(1 + p * 3, "Downloading detector... " + Math.round(p * 100) + "%"));
     sess = await makeSession(buf); buf = null;
     setProg(5, "Scanning face(s)..."); await tick();
+    const detectFaces = async img => (await FS.detectAll(ort, sess, img)) || (await FS.detectAll(ort, sess, img, 0.3));   // retry with lower threshold
     const srcFaces = [];
     for (let i = 0; i < srcs.length; i++) {
-      const all = await FS.detectAll(ort, sess, srcs[i]);
-      if (!all) throw new Error(srcs.length > 1 ? "No face found in source photo " + (i + 1) + "." : "No face found in the source photo. Use a clear, front-facing photo.");
+      const all = await detectFaces(srcs[i]);
+      if (!all) throw new Error(srcs.length > 1 ? "No face found in source photo " + (i + 1) + "." : "No face found in the source photo. Use a clear photo where the face is visible.");
       let face = all[0];
-      if (i === 0 && all.length > 1) { sess && 0; face = all[(await chooseFaces(srcs[i], all, "Which face do you want to use?", false))[0]]; }
+      if (i === 0 && all.length > 1) face = all[(await chooseFaces(srcs[i], all, "Which face do you want to use?", false))[0]];
       srcFaces.push(face);
     }
-    await scanAnimate(srcs[0], srcFaces[0], "SOURCE"); let rep = report("SOURCE", srcFaces[0]); $("exprBox").style.display = "block"; $("exprBox").textContent = rep;
+    await scanAnimate(srcs[0], srcFaces[0], "SOURCE");
     setProg(9, "Scanning target photo..."); await tick();
-    const tAll = await FS.detectAll(ort, sess, dst); if (!tAll) throw new Error("No face found in the target photo.");
+    const tAll = await detectFaces(dst); if (!tAll) throw new Error("No face found in the target photo. Try a photo where the face is more visible.");
     let tSel = [0];
     if (tAll.length > 1) tSel = await chooseFaces(dst, tAll, tAll.length + " faces found", true);
-    await scanAnimate(dst, tAll[tSel[0]], "TARGET"); $("exprBox").textContent = rep + "\n" + report("TARGET", tAll[tSel[0]]);
+    await scanAnimate(dst, tAll[tSel[0]], "TARGET");
     await sess.release(); sess = null;
 
-    // 2) identity (average over all source photos)
+    // 2) precise landmarks: alignment at any angle, mouth-open + pose analysis
+    buf = await fetchModel("fan", P(10, 17)); setProg(17, "Analysing face angle, eyes and mouth..."); await tick();
+    sess = await makeSession(buf); buf = null;
+    for (let i = 0; i < srcs.length; i++) await refineFace(sess, srcs[i], srcFaces[i]);
+    for (const k of tSel) await refineFace(sess, dst, tAll[k]);
+    await sess.release(); sess = null;
+    $("exprBox").style.display = "block";
+    $("exprBox").textContent = report("SOURCE", srcFaces[0], true) + "\n" + tSel.map(k => report("TARGET" + (tSel.length > 1 ? " #" + (k + 1) : ""), tAll[k], false)).join("\n");
+
+    // 3) identity (average over all source photos)
     setPhase(2);
-    buf = await fetchModel("arcface", P(12, 26)); setProg(26, "Loading identity model..."); await tick();
-    sess = await makeSession(buf); buf = null; setProg(28, "Learning the source face..."); await tick();
+    buf = await fetchModel("arcface", P(18, 28)); setProg(28, "Loading identity model..."); await tick();
+    sess = await makeSession(buf); buf = null; setProg(30, "Learning the source face..."); await tick();
     const lat = new Float32Array(512);
-    for (let i = 0; i < srcs.length; i++) { const e = await FS.embed(ort, sess, null, srcs[i], srcFaces[i].kps); for (let j = 0; j < 512; j++) lat[j] += e[j]; }
+    for (let i = 0; i < srcs.length; i++) {
+      const f = srcFaces[i], w = Math.max(0.3, Math.min(1, f.score)) * (1 - Math.min(0.6, Math.abs(f.pose.yaw) / 100)) * (f.lmOk ? 1 : 0.7);   // frontal, confident photos count more
+      const e = await FS.embed(ort, sess, null, srcs[i], f.k); for (let j = 0; j < 512; j++) lat[j] += e[j] * w;
+    }
     let n = 0; for (let j = 0; j < 512; j++) n += lat[j] * lat[j]; n = Math.sqrt(n) || 1; for (let j = 0; j < 512; j++) lat[j] /= n;
     await sess.release(); sess = null;
 
-    // 3) swap each selected face
+    // 4) swap each selected face
     setPhase(3);
-    buf = await fetchModel("hyper", P(30, 56)); setProg(56, "Loading swap model (needs ~1.6 GB RAM)..."); await tick();
+    buf = await fetchModel("hyper", P(32, 54)); setProg(54, "Loading swap model (needs ~1.6 GB RAM)..."); await tick();
     sess = await makeSession(buf); buf = null;
     const swaps = [];
     for (let k = 0; k < tSel.length; k++) {
-      setProg(58 + 12 * k / tSel.length, "Swapping face " + (k + 1) + " of " + tSel.length + " (can take 10–40 s)..."); await tick();
-      const r = await FS.swapHyper(ort, sess, dst, tAll[tSel[k]].kps, lat);
-      r.pred = FS.sharpen(r.pred, sharp); swaps.push({ r, kps: tAll[tSel[k]].kps });
+      setProg(56 + 10 * k / tSel.length, "Swapping face " + (k + 1) + " of " + tSel.length + " (can take 10–40 s)..."); await tick();
+      const face = tAll[tSel[k]], r = await FS.swapHyper(ort, sess, dst, face.k, lat);
+      r.pred = FS.sharpen(r.pred, sharp); swaps.push({ r, face });
     }
     await sess.release(); sess = null;
 
-    // 4) blend (+ HD restoration)
-    setPhase(4); setProg(72, "Blending..."); await tick();
+    // 5) smart face mask (keeps hair, hands, glasses, hats from the original)
+    setPhase(4);
+    buf = await fetchModel("xseg", P(67, 71)); setProg(71, "Finding exact face area..."); await tick();
+    sess = await makeSession(buf); buf = null;
+    for (const s of swaps) { const oc = await FS.occlusion(ort, sess, dst, s.r.M); for (let i = 0; i < oc.length; i++) s.r.mask[i] *= oc[i]; }
+
+    // 6) blend (+ HD restoration)
+    setProg(73, "Blending..."); await tick();
     let cur = dst;
     for (const s of swaps) cur = { data: FS.pasteHyper(cur, s.r.pred, s.r.mask, s.r.M, 256, { match }), width: dst.width, height: dst.height };
     if (hd > 0) {
-      buf = await fetchModel("gfpgan", P(72, 88)); setProg(88, "Loading HD detail model..."); await tick();
-      sess = await makeSession(buf); buf = null;
-      for (let k = 0; k < swaps.length; k++) {
-        setProg(89 + 6 * k / swaps.length, "Restoring detail " + (k + 1) + " of " + swaps.length + " (10–60 s)..."); await tick();
-        const e = await FS.enhance(ort, sess, cur, swaps[k].kps);
-        cur = { data: FS.pasteHyper(cur, e.pred, e.mask, e.M, 512, { alpha: hd }), width: dst.width, height: dst.height };
-      }
-      await sess.release(); sess = null;
+      buf = await fetchModel("gfpgan", P(74, 88)); setProg(88, "Loading HD detail model..."); await tick();
+      const g = await makeSession(buf); buf = null;
+      try {
+        for (let k = 0; k < swaps.length; k++) {
+          setProg(89 + 6 * k / swaps.length, "Restoring detail " + (k + 1) + " of " + swaps.length + " (10–60 s)..."); await tick();
+          const e = await FS.enhance(ort, g, cur, swaps[k].face.k);
+          const half = e.M.map((v, i) => i === 2 || i === 5 ? v / 2 : v / 2);                 // 512-crop -> 256-crop coordinates
+          e.mask = upMask(await FS.occlusion(ort, sess, cur, half), 512);
+          cur = { data: FS.pasteHyper(cur, e.pred, e.mask, e.M, 512, { alpha: hd }), width: dst.width, height: dst.height };
+        }
+      } finally { await g.release(); }
     }
+    await sess.release(); sess = null;
+    // open mouth: keep the natural inner mouth of the target
+    if (keepM) for (const s of swaps) if (s.face.lm && s.face.pose.mouth > MOUTH_OPEN) cur = keepMouth(cur, dst, s.face.lm, s.face.box[2] - s.face.box[0]);
     setProg(97, "Finishing..."); await tick();
 
-    // 5) result canvas (+ watermark) and before/after
+    // 7) result canvas (+ watermark) and before/after
     const rc = document.createElement("canvas"); rc.width = dst.width; rc.height = dst.height;
     const o = rc.getContext("2d"); o.putImageData(new ImageData(cur.data, dst.width, dst.height), 0, 0);
     const fs = Math.max(12, dst.width / 40); o.font = fs + "px sans-serif"; o.fillStyle = "rgba(255,255,255,.88)"; o.strokeStyle = "rgba(0,0,0,.6)"; o.lineWidth = 3; o.textAlign = "right";
@@ -330,7 +408,7 @@ $("shareBtn").addEventListener("click", async () => {
 });
 $("againBtn").addEventListener("click", () => {
   $("resultArea").hidden = true; $("progCard").classList.remove("on"); $("setupArea").hidden = false; $("goBar").hidden = false; last = { orig: null, result: null, pos: 0 };
-  srcFiles = []; dstFile = null; $("srcFile").value = ""; $("dstFile").value = ""; showPick("srcPick", [], ""); showPick("dstPick", [], ""); refresh(); window.scrollTo({ top: 0, behavior: "smooth" });
+  srcFiles = []; dstFile = null; $("srcFile").value = ""; $("dstFile").value = ""; renderSrc(); showPick("dstPick", [], ""); refresh(); window.scrollTo({ top: 0, behavior: "smooth" });
 });
 
 // ---------- terms gate, settings, navigation ----------
