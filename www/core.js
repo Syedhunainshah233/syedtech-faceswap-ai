@@ -269,37 +269,35 @@
     const xs = lmT.map(p => p[0]), ys = lmT.map(p => p[1]);
     const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2;
     const fw = Math.max(...xs) - Math.min(...xs), fh = Math.max(...ys) - Math.min(...ys), R = Math.max(fw, fh) * 1.05;
-    const lim = fw * 0.22, moved = [], newLm = lmT.map(p => p.slice());
+    const lim = fw * 0.15, moved = [], newLm = lmT.map(p => p.slice());
     for (let i = 0; i <= 16; i++) {                                         // jaw line 0..16 -> source shape
       let dx = (sA[i][0] - lmT[i][0]) * strength, dy = (sA[i][1] - lmT[i][1]) * strength; const d = Math.hypot(dx, dy);
       if (d > lim) { dx *= lim / d; dy *= lim / d; }
       newLm[i] = [lmT[i][0] + dx, lmT[i][1] + dy]; moved.push(d);
     }
     if (Math.max(...moved) < 0.6) return { img, lm: lmT, changed: false };
-    // control points: moved jaw + fixed inner features + fixed ring far outside the face
-    const fixed = [];
-    for (const i of [17, 19, 21, 22, 24, 26, 27, 30, 31, 35, 36, 39, 42, 45, 48, 51, 54, 57]) fixed.push(lmT[i]);
-    for (let k = 0; k < 20; k++) { const a = k / 20 * 2 * Math.PI; fixed.push([cx + Math.cos(a) * R * 1.25, cy + Math.sin(a) * R * 1.25]); }
-    const dst = newLm.slice(0, 17).concat(fixed), src = lmT.slice(0, 17).concat(fixed);
-    const back = tpsFit(dst, src);                                          // output pixel -> where to read in the original
+    // LOCAL warp: each jaw point pulls only the pixels near it (Gaussian falloff), so hair / background
+    // further away never move (the old global TPS warp could leave stripes far from the face).
+    const sig = fw * 0.25, cut = sig * 3, cut2 = cut * cut, s2 = 2 * sig * sig, C = 0.8;
+    const P = newLm.slice(0, 17), D = lmT.slice(0, 17).map((p, i) => [p[0] - P[i][0], p[1] - P[i][1]]);   // backward displacement
+    // eyes / nose / mouth stay where they are: smooth elliptical protection zone
+    const ix = [], iy = []; for (let i = 27; i < 68; i++) { ix.push(lmT[i][0]); iy.push(lmT[i][1]); }
+    const ecx = (Math.min(...ix) + Math.max(...ix)) / 2, ecy = (Math.min(...iy) + Math.max(...iy)) / 2;
+    const erx = (Math.max(...ix) - Math.min(...ix)) / 2 * 1.05, ery = (Math.max(...iy) - Math.min(...iy)) / 2 * 1.05;
     const w = img.width, h = img.height, out = new Uint8ClampedArray(img.data), o = [0, 0, 0];
-    const x0 = Math.max(0, Math.floor(cx - R * 1.25)), x1 = Math.min(w - 1, Math.ceil(cx + R * 1.25));
-    const y0 = Math.max(0, Math.floor(cy - R * 1.25)), y1 = Math.min(h - 1, Math.ceil(cy + R * 1.25));
-    const G = 4, gw = Math.ceil((x1 - x0) / G) + 2, gh = Math.ceil((y1 - y0) / G) + 2, gx = new Float32Array(gw * gh), gy = new Float32Array(gw * gh);
-    for (let j = 0; j < gh; j++) for (let i = 0; i < gw; i++) { const q = back(x0 + i * G, y0 + j * G); gx[j * gw + i] = q[0]; gy[j * gw + i] = q[1]; }
-    const R2 = (R * 1.25) ** 2;
-    for (let y = y0; y <= y1; y++) {
-      const fy = (y - y0) / G, j = Math.floor(fy), ty = fy - j;
-      for (let x = x0; x <= x1; x++) {
-        const dd = (x - cx) ** 2 + (y - cy) ** 2; if (dd >= R2) continue;
-        const fx = (x - x0) / G, i = Math.floor(fx), tx = fx - i, a = j * gw + i;
-        let sx = (gx[a] * (1 - tx) + gx[a + 1] * tx) * (1 - ty) + (gx[a + gw] * (1 - tx) + gx[a + gw + 1] * tx) * ty;
-        let sy = (gy[a] * (1 - tx) + gy[a + 1] * tx) * (1 - ty) + (gy[a + gw] * (1 - tx) + gy[a + gw + 1] * tx) * ty;
-        const f = Math.min(1, (1 - Math.sqrt(dd / R2)) * 6);                  // fade to identity at the ring edge
-        sx = x + (sx - x) * f; sy = y + (sy - y) * f;
-        sampleClamp(img, sx, sy, o); const p = (y * w + x) * 4;
-        out[p] = o[0]; out[p + 1] = o[1]; out[p + 2] = o[2];
-      }
+    const jx = P.map(p => p[0]), jy = P.map(p => p[1]);
+    const x0 = Math.max(0, Math.floor(Math.min(...jx) - cut)), x1 = Math.min(w - 1, Math.ceil(Math.max(...jx) + cut));
+    const y0 = Math.max(0, Math.floor(Math.min(...jy) - cut)), y1 = Math.min(h - 1, Math.ceil(Math.max(...jy) + cut));
+    for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+      let sw = 0, dx = 0, dy = 0;
+      for (let i = 0; i < 17; i++) { const r2 = (x - P[i][0]) ** 2 + (y - P[i][1]) ** 2; if (r2 > cut2) continue; const g = Math.exp(-r2 / s2); sw += g; dx += g * D[i][0]; dy += g * D[i][1]; }
+      if (sw < 1e-4) continue;
+      dx /= sw + C; dy /= sw + C;                                         // smooth falloff, no hard edges
+      const e = Math.sqrt(((x - ecx) / erx) ** 2 + ((y - ecy) / ery) ** 2), u = Math.min(1, Math.max(0, (e - 0.85) / 0.6));
+      const k = u * u * (3 - 2 * u); dx *= k; dy *= k;
+      if (Math.abs(dx) + Math.abs(dy) < 0.02) continue;
+      sampleClamp(img, x + dx, y + dy, o); const p = (y * w + x) * 4;
+      out[p] = o[0]; out[p + 1] = o[1]; out[p + 2] = o[2];
     }
     return { img: { data: out, width: w, height: h }, lm: newLm, changed: true, maxMove: Math.max(...moved) / fw };
   }
