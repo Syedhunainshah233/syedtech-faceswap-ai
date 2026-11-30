@@ -64,3 +64,7 @@ pre{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding
 #resBar{height:100%;width:0;background:linear-gradient(90deg,var(--acc),var(--acc2));transition:width .2s}
 .ok-t{color:var(--ok)}.bad-t{color:#fbbf24}
 .logo{object-fit:cover;background:#000}
+.seg{display:grid;grid-template-columns:1fr 1fr;gap:6px;background:var(--card);border:1px solid var(--line);border-radius:14px;padding:5px;margin:4px 0 12px}
+.seg button{margin:0;padding:10px;font-size:15px;background:transparent;border-radius:10px;color:var(--mut)}
+.seg button.on{background:linear-gradient(135deg,var(--acc),#4f8dff 60%,var(--acc2));color:#fff}
+select{width:100%;padding:11px;border-radius:10px;background:var(--bg);color:var(--txt);border:1px solid var(--line);margin-top:6px;font-size:14px}

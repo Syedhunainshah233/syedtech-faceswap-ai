@@ -5,6 +5,7 @@ On-device Android face-swap app (Capacitor + ONNX Runtime Web). Photos never lea
 **Pipeline:** SCRFD (face + 5 landmarks) → ArcFace (identity) → hyperswap 256px (swap) → soft-masked paste back, with an "AI generated" mark on every result.
 
 ## Included
+- **Video mode:** swap a face in videos up to 10 s (any resolution in, 720p/1080p MP4 out, no sound), face tracking, saved to Movies/FaceMaskAI
 - Terms & Conditions acceptance screen on first launch (no crime / no swapping faces without permission / no impersonation, etc.)
 - Settings → Terms & Conditions, Privacy Policy, Licenses, withdraw acceptance, sharpen, model URL, clear cache, About (developer: SyedTechDeveloper)
 - `www/legal/` — the policy pages (bundled inside the app) · `docs/` — same pages for GitHub Pages

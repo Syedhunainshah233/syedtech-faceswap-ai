@@ -219,7 +219,7 @@
     const M = similarity(kps, T256), t = cropTensor(img, M, 256, 127.5, 127.5);
     const out = await session.run({
       target: new ort.Tensor("float32", t, [1, 3, 256, 256]),
-      source: new ort.Tensor("float32", latent, [1, 512])
+      source: new ort.Tensor("float32", Float32Array.from(latent), [1, 512])   // copy: the worker takes ownership of tensor buffers
     });
     const o = out["output"].data, mk = out["mask"].data, plane = 256 * 256;
     const rgba = new Uint8ClampedArray(plane * 4), mask = new Float32Array(plane);

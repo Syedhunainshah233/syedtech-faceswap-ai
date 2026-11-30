@@ -50,11 +50,13 @@ $("clearBtn").addEventListener("click", async () => {
 
 // ---------- photo pickers (every photo is decoded and copied into memory right away) ----------
 let srcItems = [], dstItem = null, resReady = false;
+let mode = "photo", vidItem = null;
 function refresh() {
-  const ok = srcItems.length && dstItem && $("consent").checked && resReady;
+  const tgt = mode === "video" ? vidItem : dstItem;
+  const ok = srcItems.length && tgt && $("consent").checked && resReady;
   $("goBtn").disabled = busy || !ok;
-  $("goBtn").textContent = busy ? "Working..." : !resReady ? "Download AI resources first" : !srcItems.length || !dstItem ? "Choose both photos to start" : !$("consent").checked ? "Tick the permission box to continue" : "Swap Faces";
-  $("st1").className = srcItems.length ? "on" : ""; $("st2").className = dstItem ? "on" : ""; $("st3").className = ok ? "on" : "";
+  $("goBtn").textContent = busy ? "Working..." : !resReady ? "Download AI resources first" : !srcItems.length || !tgt ? (mode === "video" ? "Choose a face photo and a video" : "Choose both photos to start") : !$("consent").checked ? "Tick the permission box to continue" : mode === "video" ? "Swap Faces in Video" : "Swap Faces";
+  $("st1").className = srcItems.length ? "on" : ""; $("st2").className = tgt ? "on" : ""; $("st3").className = ok ? "on" : "";
 }
 function showPick(pickId, items, tag) {
   const pick = $(pickId); pick.querySelectorAll("img,.tag,.badge").forEach(n => n.remove());
@@ -415,7 +417,7 @@ async function run() {
 $("goBtn").addEventListener("click", () => {
   if (location.protocol === "file:") { toast("Open the installed app, not the HTML file directly.", "err"); return; }
   if (typeof ort === "undefined") { toast("AI runtime missing (ort/ort.min.js). Reinstall the app.", "err"); return; }
-  run();
+  if (mode === "video") runVideo(); else run();
 });
 
 // ---------- before / after ----------

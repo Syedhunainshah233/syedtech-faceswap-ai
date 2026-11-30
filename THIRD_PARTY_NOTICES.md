@@ -3,6 +3,7 @@
 | Component | License | Note |
 |---|---|---|
 | ONNX Runtime Web 1.31.1 | MIT | © Microsoft |
+| mp4-muxer 5.2.2 | MIT | © Vanilagy |
 | Capacitor 8 (core, android, app, filesystem, share) | MIT | © Ionic |
 | SCRFD 2.5g, ArcFace w600k_r50 | InsightFace pretrained models: **non-commercial research only** | downloaded at runtime, not in this repo |
 | hyperswap_1a_256 | Research-only (ResearchRAIL-style) | downloaded at runtime, not in this repo |

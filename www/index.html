@@ -48,12 +48,15 @@
       <button class="pri" id="resBtn" hidden>Download resources</button>
       <button class="ghost" id="hdBtn" hidden>Download HD detail pack (340 MB, optional)</button>
     </div>
+    <div class="seg" id="modeSeg"><button type="button" id="modePhoto" class="on">📷 Photo</button><button type="button" id="modeVideo">🎬 Video</button></div>
     <div class="steps"><span id="st1"></span><span id="st2"></span><span id="st3"></span></div>
     <div class="grid2">
       <label class="pick" id="srcPick"><input type="file" id="srcFile" accept="image/*" multiple>
         <div class="ph"><i>🙂</i><b>1. Face to use</b><span>Tap to add photos<br>(up to 8)</span></div></label>
       <label class="pick" id="dstPick"><input type="file" id="dstFile" accept="image/*">
         <div class="ph"><i>🖼</i><b>2. Target photo</b><span>The photo to put the face on</span></div></label>
+      <label class="pick" id="vidPick" hidden><input type="file" id="vidFile" accept="video/*">
+        <div class="ph"><i>🎬</i><b>2. Target video</b><span>Up to 10 seconds<br>(any resolution, no sound)</span></div></label>
     </div>
     <div id="srcStrip" class="strip"></div>
     <div class="hint" id="srcCount"></div>
@@ -65,8 +68,16 @@
       <div class="ctl" style="margin-bottom:0"><div class="l"><span>Sharpness</span><b id="sharpVal">10%</b></div><input type="range" id="sharpRange" min="0" max="100" value="10"></div>
     </div>
 
+    <div class="card" id="vidOpts" hidden>
+      <div class="ctl" style="margin-top:0"><div class="l"><span>Frames per second</span></div>
+        <select id="fpsSel"><option value="8">8 fps (fastest)</option><option value="12" selected>12 fps (recommended)</option><option value="15">15 fps</option><option value="24">24 fps (smoothest, slowest)</option></select></div>
+      <div class="ctl"><div class="l"><span>Output size</span></div>
+        <select id="resSel"><option value="1280" selected>720p (recommended)</option><option value="1920">1080p (slower)</option></select></div>
+      <label class="chk" style="margin-top:6px"><input type="checkbox" id="vidHd"><span>HD enhance every frame (much slower, needs more RAM)</span></label>
+      <div class="hint" id="vidEst"></div>
+    </div>
     <div class="card"><label class="chk"><input type="checkbox" id="keepMouth" checked><span>Keep the natural mouth when it is open (teeth / tongue look more real)</span></label></div>
-    <div class="card"><label class="chk"><input type="checkbox" id="consent"><span>These photos are mine, or every person in them has given me permission. I will not use the result for anything illegal, deceptive or harmful.</span></label></div>
+    <div class="card"><label class="chk"><input type="checkbox" id="consent"><span>These photos / videos are mine, or every person in them has given me permission. I will not use the result for anything illegal, deceptive or harmful.</span></label></div>
     <div class="note">AI resources (about 1.1 GB, including the HD enhancer) are downloaded once and kept on your phone. Swapping needs roughly 1.6 GB of free RAM.</div>
   </div>
 
@@ -76,6 +87,18 @@
     <div class="pct"><span id="statusBox">Ready.</span><span id="pctText">0%</span></div>
     <canvas id="scanCanvas" width="4" height="3" style="display:none"></canvas>
     <pre id="exprBox" style="display:none"></pre>
+    <button id="stopBtn" class="danger" hidden>Stop</button>
+  </div>
+
+  <div id="vResultArea" hidden>
+    <h2>Result video</h2>
+    <div class="card" style="padding:10px"><video id="resultVideo" controls loop playsinline muted style="width:100%;border-radius:12px;background:#000"></video>
+      <div class="hint" id="vInfo" style="text-align:center"></div></div>
+    <div class="res-actions">
+      <button class="pri full" id="vSaveBtn">⬇ Save video to Gallery</button>
+      <button id="vShareBtn">Share</button>
+      <button id="vAgainBtn" class="ghost">New swap</button>
+    </div>
   </div>
 
   <div id="resultArea" hidden>
@@ -119,7 +142,7 @@
 
   <h2>About</h2>
   <div class="card">
-    <b>Face Mask AI</b> · v1.5.0<br>Developer: <b>SyedTechDeveloper</b><br>
+    <b>Face Mask AI</b> · v1.6.0<br>Developer: <b>SyedTechDeveloper</b><br>
     <span style="color:var(--mut);font-size:13px">On-device processing · no accounts · no ads · no analytics. For personal, non-commercial use only. Every result carries an "AI generated" mark.</span>
   </div>
 </section>
@@ -138,6 +161,8 @@
 <script src="capacitor-core.js"></script>
 <script src="ort/ort.min.js"></script>
 <script src="core.js"></script>
+<script src="mp4-muxer.js"></script>
 <script src="app.js"></script>
+<script src="video.js"></script>
 </body>
 </html>

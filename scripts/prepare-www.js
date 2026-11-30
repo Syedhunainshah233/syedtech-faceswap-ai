@@ -13,3 +13,6 @@ for (const f of files) {
 // Capacitor JS runtime (needed so Capacitor.registerPlugin works in this bundler-less app)
 fs.copyFileSync(path.join(__dirname, "..", "node_modules", "@capacitor", "core", "dist", "capacitor.js"), path.join(__dirname, "..", "www", "capacitor-core.js"));
 console.log("copied capacitor-core.js");
+// MP4 muxer for video export (MIT, Vanilagy)
+fs.copyFileSync(path.join(__dirname, "..", "node_modules", "mp4-muxer", "build", "mp4-muxer.js"), path.join(__dirname, "..", "www", "mp4-muxer.js"));
+console.log("copied mp4-muxer.js");

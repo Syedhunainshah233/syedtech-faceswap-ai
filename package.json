@@ -1,6 +1,6 @@
 {
   "name": "syedtech-faceswap-ai",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "private": true,
   "description": "On-device face swap app (Capacitor + ONNX Runtime Web) by SyedTechDeveloper",
   "author": "SyedTechDeveloper",
@@ -16,6 +16,7 @@
     "@capacitor/core": "^8.6.3",
     "@capacitor/filesystem": "^8.1.6",
     "@capacitor/share": "^8.0.3",
+    "mp4-muxer": "^5.2.2",
     "onnxruntime-web": "1.31.1"
   },
   "devDependencies": {
