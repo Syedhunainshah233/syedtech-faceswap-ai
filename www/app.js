@@ -40,7 +40,7 @@ function bindRange(id, valId, key, def) {
   const el = $(id), v = store.get(key); if (v !== null) el.value = v; $(valId).textContent = el.value + "%";
   el.addEventListener("input", () => { $(valId).textContent = el.value + "%"; store.set(key, el.value); });
 }
-bindRange("matchRange", "matchVal", "fs_match"); bindRange("sharpRange", "sharpVal", "fs_sharp"); bindRange("hdRange", "hdVal", "fs_hd");
+bindRange("matchRange", "matchVal", "fs_match"); bindRange("sharpRange", "sharpVal", "fs_sharp"); bindRange("hdRange", "hdVal", "fs_hd"); bindRange("shapeRange", "shapeVal", "fs_shape");
 $("baseUrl").value = store.get("fs_base") || "";
 $("keepMouth").checked = store.get("fs_mouth") !== "0"; $("keepMouth").addEventListener("change", () => store.set("fs_mouth", $("keepMouth").checked ? "1" : "0"));
 $("baseUrl").addEventListener("change", () => { store.set("fs_base", $("baseUrl").value.trim()); checkResources(); });
@@ -340,6 +340,21 @@ async function run() {
     $("exprBox").style.display = "block";
     $("exprBox").textContent = report("SOURCE", srcFaces[0], true) + "\n" + tSel.map(k => report("TARGET" + (tSel.length > 1 ? " #" + (k + 1) : ""), tAll[k], false)).join("\n");
 
+    // 2b) face shape: reshape the target's jaw / cheeks / chin into the source face shape
+    const shape = +$("shapeRange").value / 100; let work = dst, shapeMsg = "";
+    const ref = srcFaces.filter(f => f.lmOk).sort((a, b) => Math.abs(a.pose.yaw) - Math.abs(b.pose.yaw))[0];   // most frontal source photo
+    if (shape > 0 && ref) {
+      setProg(17.5, "Matching face shape to the source..."); await tick();
+      for (const k of tSel) {
+        const f = tAll[k]; if (!f.lmOk) continue;
+        const dy = Math.abs(ref.pose.yaw - f.pose.yaw), s = shape * Math.max(0, Math.min(1, (45 - dy) / 25));   // big angle difference -> less reshaping
+        if (s <= 0.05) { shapeMsg = "face shape not changed (angles too different)"; continue; }
+        const r = FS.reshapeFace(work, f.lm, ref.lm, s);
+        if (r.changed) { work = r.img; f.lm = r.lm; shapeMsg = "face shape matched to source (moved up to " + Math.round(r.maxMove * 100) + "% of face width)"; }
+      }
+      if (shapeMsg) $("exprBox").textContent += "\nShape: " + shapeMsg;
+    }
+
     // 3) identity (average over all source photos)
     setPhase(2);
     buf = await fetchModel("arcface", P(18, 28)); setProg(28, "Loading identity model..."); await tick();
@@ -359,7 +374,7 @@ async function run() {
     const swaps = [];
     for (let k = 0; k < tSel.length; k++) {
       setProg(56 + 10 * k / tSel.length, "Swapping face " + (k + 1) + " of " + tSel.length + " (can take 10–40 s)..."); await tick();
-      const face = tAll[tSel[k]], r = await FS.swapHyper(ort, sess, dst, face.k, lat);
+      const face = tAll[tSel[k]], r = await FS.swapHyper(ort, sess, work, face.k, lat);
       r.pred = FS.sharpen(r.pred, sharp); swaps.push({ r, face });
     }
     await sess.release(); sess = null;
@@ -368,11 +383,11 @@ async function run() {
     setPhase(4);
     buf = await fetchModel("xseg", P(67, 71)); setProg(71, "Finding exact face area..."); await tick();
     sess = await makeSession(buf); buf = null;
-    for (const s of swaps) { const oc = await FS.occlusion(ort, sess, dst, s.r.M); for (let i = 0; i < oc.length; i++) s.r.mask[i] *= oc[i]; }
+    for (const s of swaps) { const oc = await FS.occlusion(ort, sess, work, s.r.M); for (let i = 0; i < oc.length; i++) s.r.mask[i] *= oc[i]; }
 
     // 6) blend (+ HD restoration)
     setProg(73, "Blending..."); await tick();
-    let cur = dst;
+    let cur = work;
     for (const s of swaps) cur = { data: FS.pasteHyper(cur, s.r.pred, s.r.mask, s.r.M, 256, { match }), width: dst.width, height: dst.height };
     if (hd > 0) {
       buf = await fetchModel("gfpgan", P(74, 88)); setProg(88, "Loading HD detail model..."); await tick();
@@ -389,7 +404,7 @@ async function run() {
     }
     await sess.release(); sess = null;
     // open mouth: keep the natural inner mouth of the target
-    if (keepM) for (const s of swaps) if (s.face.lm && s.face.pose.mouth > MOUTH_OPEN) cur = keepMouth(cur, dst, s.face.lm, s.face.box[2] - s.face.box[0]);
+    if (keepM) for (const s of swaps) if (s.face.lm && s.face.pose.mouth > MOUTH_OPEN) cur = keepMouth(cur, work, s.face.lm, s.face.box[2] - s.face.box[0]);
     setProg(97, "Finishing..."); await tick();
 
     // 7) result canvas (+ watermark) and before/after

@@ -229,6 +229,81 @@
     }
     return { pred: { data: rgba, width: 256, height: 256 }, mask, M, size: 256 };
   }
+  // ---------- face-shape transfer: warp the target's jaw / cheeks / chin into the SOURCE face shape ----------
+  // Thin-plate spline through control points; background, hair and neck are pulled in or pushed out smoothly
+  // so the old (target) face outline disappears.
+  function tpsFit(from, to) {                    // mapping from -> to
+    const n = from.length, N = n + 3, A = [], bx = new Float64Array(N), by = new Float64Array(N);
+    const U = (x1, y1, x2, y2) => { const r2 = (x1 - x2) ** 2 + (y1 - y2) ** 2; return r2 > 1e-9 ? r2 * Math.log(r2) : 0; };
+    for (let i = 0; i < N; i++) A.push(new Float64Array(N));
+    for (let i = 0; i < n; i++) {
+      for (let j = 0; j < n; j++) A[i][j] = U(from[i][0], from[i][1], from[j][0], from[j][1]);
+      A[i][i] += 1e-3;                                                     // light regularisation
+      A[i][n] = A[n][i] = 1; A[i][n + 1] = A[n + 1][i] = from[i][0]; A[i][n + 2] = A[n + 2][i] = from[i][1];
+      bx[i] = to[i][0]; by[i] = to[i][1];
+    }
+    const solve = b => {                                                   // Gaussian elimination with pivoting
+      const M = A.map(r => Float64Array.from(r)), v = Float64Array.from(b);
+      for (let c = 0; c < N; c++) {
+        let p = c; for (let r = c + 1; r < N; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
+        [M[c], M[p]] = [M[p], M[c]]; [v[c], v[p]] = [v[p], v[c]];
+        const d = M[c][c] || 1e-12;
+        for (let r = c + 1; r < N; r++) { const f = M[r][c] / d; if (!f) continue; for (let k = c; k < N; k++) M[r][k] -= f * M[c][k]; v[r] -= f * v[c]; }
+      }
+      const x = new Float64Array(N);
+      for (let r = N - 1; r >= 0; r--) { let s = v[r]; for (let k = r + 1; k < N; k++) s -= M[r][k] * x[k]; x[r] = s / (M[r][r] || 1e-12); }
+      return x;
+    };
+    const wx = solve(bx), wy = solve(by);
+    return (x, y) => {
+      let sx = wx[n] + wx[n + 1] * x + wx[n + 2] * y, sy = wy[n] + wy[n + 1] * x + wy[n + 2] * y;
+      for (let i = 0; i < n; i++) { const r2 = (x - from[i][0]) ** 2 + (y - from[i][1]) ** 2; if (r2 > 1e-9) { const u = r2 * Math.log(r2); sx += wx[i] * u; sy += wy[i] * u; } }
+      return [sx, sy];
+    };
+  }
+  const SHAPE_ALIGN = [27, 28, 29, 30, 31, 33, 35, 36, 39, 42, 45];         // stable points: nose + eye corners
+  function reshapeFace(img, lmT, lmS, strength) {
+    strength = Math.max(0, Math.min(1, strength));
+    const M = similarity(SHAPE_ALIGN.map(i => lmS[i]), SHAPE_ALIGN.map(i => lmT[i]));
+    const sA = lmS.map(p => [M[0] * p[0] + M[1] * p[1] + M[2], M[3] * p[0] + M[4] * p[1] + M[5]]);
+    const xs = lmT.map(p => p[0]), ys = lmT.map(p => p[1]);
+    const cx = (Math.min(...xs) + Math.max(...xs)) / 2, cy = (Math.min(...ys) + Math.max(...ys)) / 2;
+    const fw = Math.max(...xs) - Math.min(...xs), fh = Math.max(...ys) - Math.min(...ys), R = Math.max(fw, fh) * 1.05;
+    const lim = fw * 0.22, moved = [], newLm = lmT.map(p => p.slice());
+    for (let i = 0; i <= 16; i++) {                                         // jaw line 0..16 -> source shape
+      let dx = (sA[i][0] - lmT[i][0]) * strength, dy = (sA[i][1] - lmT[i][1]) * strength; const d = Math.hypot(dx, dy);
+      if (d > lim) { dx *= lim / d; dy *= lim / d; }
+      newLm[i] = [lmT[i][0] + dx, lmT[i][1] + dy]; moved.push(d);
+    }
+    if (Math.max(...moved) < 0.6) return { img, lm: lmT, changed: false };
+    // control points: moved jaw + fixed inner features + fixed ring far outside the face
+    const fixed = [];
+    for (const i of [17, 19, 21, 22, 24, 26, 27, 30, 31, 35, 36, 39, 42, 45, 48, 51, 54, 57]) fixed.push(lmT[i]);
+    for (let k = 0; k < 20; k++) { const a = k / 20 * 2 * Math.PI; fixed.push([cx + Math.cos(a) * R * 1.25, cy + Math.sin(a) * R * 1.25]); }
+    const dst = newLm.slice(0, 17).concat(fixed), src = lmT.slice(0, 17).concat(fixed);
+    const back = tpsFit(dst, src);                                          // output pixel -> where to read in the original
+    const w = img.width, h = img.height, out = new Uint8ClampedArray(img.data), o = [0, 0, 0];
+    const x0 = Math.max(0, Math.floor(cx - R * 1.25)), x1 = Math.min(w - 1, Math.ceil(cx + R * 1.25));
+    const y0 = Math.max(0, Math.floor(cy - R * 1.25)), y1 = Math.min(h - 1, Math.ceil(cy + R * 1.25));
+    const G = 4, gw = Math.ceil((x1 - x0) / G) + 2, gh = Math.ceil((y1 - y0) / G) + 2, gx = new Float32Array(gw * gh), gy = new Float32Array(gw * gh);
+    for (let j = 0; j < gh; j++) for (let i = 0; i < gw; i++) { const q = back(x0 + i * G, y0 + j * G); gx[j * gw + i] = q[0]; gy[j * gw + i] = q[1]; }
+    const R2 = (R * 1.25) ** 2;
+    for (let y = y0; y <= y1; y++) {
+      const fy = (y - y0) / G, j = Math.floor(fy), ty = fy - j;
+      for (let x = x0; x <= x1; x++) {
+        const dd = (x - cx) ** 2 + (y - cy) ** 2; if (dd >= R2) continue;
+        const fx = (x - x0) / G, i = Math.floor(fx), tx = fx - i, a = j * gw + i;
+        let sx = (gx[a] * (1 - tx) + gx[a + 1] * tx) * (1 - ty) + (gx[a + gw] * (1 - tx) + gx[a + gw + 1] * tx) * ty;
+        let sy = (gy[a] * (1 - tx) + gy[a + 1] * tx) * (1 - ty) + (gy[a + gw] * (1 - tx) + gy[a + gw + 1] * tx) * ty;
+        const f = Math.min(1, (1 - Math.sqrt(dd / R2)) * 6);                  // fade to identity at the ring edge
+        sx = x + (sx - x) * f; sy = y + (sy - y) * f;
+        sampleClamp(img, sx, sy, o); const p = (y * w + x) * 4;
+        out[p] = o[0]; out[p + 1] = o[1]; out[p + 2] = o[2];
+      }
+    }
+    return { img: { data: out, width: w, height: h }, lm: newLm, changed: true, maxMove: Math.max(...moved) / fw };
+  }
+
   // ---------- 68-point landmarks (2DFAN4): better alignment at any angle, mouth-open + pose analysis ----------
   async function landmarks68(ort, session, img, box) {
     const bw = box[2] - box[0], bh = box[3] - box[1], sc = 195 / Math.max(1, Math.max(bw, bh));
@@ -325,5 +400,5 @@
     return out;
   }
 
-  return { similarity, invert, template, detect, detectAll, enhance, landmarks68, kps5From68, analyzePose, occlusion, embed, swap, swapHyper, pasteHyper, sharpen, paste, cropTensor };
+  return { similarity, invert, template, detect, detectAll, enhance, landmarks68, kps5From68, analyzePose, occlusion, reshapeFace, embed, swap, swapHyper, pasteHyper, sharpen, paste, cropTensor };
 });
