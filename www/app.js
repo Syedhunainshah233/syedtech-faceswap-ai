@@ -40,7 +40,7 @@ function bindRange(id, valId, key, def) {
   const el = $(id), v = store.get(key); if (v !== null) el.value = v; $(valId).textContent = el.value + "%";
   el.addEventListener("input", () => { $(valId).textContent = el.value + "%"; store.set(key, el.value); });
 }
-bindRange("matchRange", "matchVal", "fs_match"); bindRange("sharpRange", "sharpVal", "fs_sharp"); bindRange("hdRange", "hdVal", "fs_hd"); bindRange("shapeRange", "shapeVal", "fs_shape");
+bindRange("matchRange", "matchVal", "fs_match"); bindRange("sharpRange", "sharpVal", "fs_sharp"); bindRange("hdRange", "hdVal", "fs_hd");
 $("baseUrl").value = store.get("fs_base") || "";
 $("keepMouth").checked = store.get("fs_mouth") !== "0"; $("keepMouth").addEventListener("change", () => store.set("fs_mouth", $("keepMouth").checked ? "1" : "0"));
 $("baseUrl").addEventListener("change", () => { store.set("fs_base", $("baseUrl").value.trim()); checkResources(); });
@@ -153,7 +153,7 @@ async function fetchModel(key, onProg) {
 const makeSession = buf => ort.InferenceSession.create(buf, { executionProviders: ["wasm"], graphOptimizationLevel: "extended", enableCpuMemArena: false, enableMemPattern: false });
 
 // ---------- AI resources (must be downloaded once before any swap) ----------
-const CORE = ["scrfd", "fan", "arcface", "hyper", "xseg"];
+const CORE = ["scrfd", "fan", "arcface", "hyper", "xseg", "gfpgan"];   // HD enhancer is now part of the standard download
 let hdReady = false;
 const mb = b => Math.round(b / 1048576);
 async function isCached(key) {
@@ -164,8 +164,8 @@ function paintRes(msg) {
   const need = CORE.filter(k => !MODELS[k].have).reduce((s, k) => s + MODELS[k].size, 0);
   $("resState").textContent = resReady ? "Ready ✓" : "Not downloaded"; $("resState").className = resReady ? "ok-t" : "bad-t";
   $("resBtn").hidden = resReady; $("resBtn").disabled = busy; $("resBtn").textContent = "Download resources (about " + mb(need) + " MB)";
-  $("hdBtn").hidden = !resReady || hdReady; $("hdBtn").disabled = busy;
-  $("hdRange").disabled = !hdReady; $("hdNote").textContent = hdReady ? "Restores skin detail so the face is not blurry." : "Download the optional HD detail pack (340 MB) to enable this.";
+  $("hdBtn").hidden = true; $("hdBtn").disabled = busy;
+  $("hdRange").disabled = !hdReady; $("hdNote").textContent = hdReady ? "Restores skin detail so the face is not blurry." : "Available after the AI resources are downloaded.";
   $("resText").textContent = msg || (resReady ? "Everything needed is stored on your phone. Swaps work offline." : "Download the AI models once (Wi-Fi recommended, keep the app open). You can start swapping when it finishes.");
 }
 async function checkResources() {
@@ -340,20 +340,7 @@ async function run() {
     $("exprBox").style.display = "block";
     $("exprBox").textContent = report("SOURCE", srcFaces[0], true) + "\n" + tSel.map(k => report("TARGET" + (tSel.length > 1 ? " #" + (k + 1) : ""), tAll[k], false)).join("\n");
 
-    // 2b) face shape: reshape the target's jaw / cheeks / chin into the source face shape
-    const shape = +$("shapeRange").value / 100; let work = dst, shapeMsg = "";
-    const ref = srcFaces.filter(f => f.lmOk).sort((a, b) => Math.abs(a.pose.yaw) - Math.abs(b.pose.yaw))[0];   // most frontal source photo
-    if (shape > 0 && ref) {
-      setProg(17.5, "Matching face shape to the source..."); await tick();
-      for (const k of tSel) {
-        const f = tAll[k]; if (!f.lmOk) continue;
-        const dy = Math.abs(ref.pose.yaw - f.pose.yaw), s = shape * Math.max(0, Math.min(1, (45 - dy) / 25));   // big angle difference -> less reshaping
-        if (s <= 0.05) { shapeMsg = "face shape not changed (angles too different)"; continue; }
-        const r = FS.reshapeFace(work, f.lm, ref.lm, s);
-        if (r.changed) { work = r.img; f.lm = r.lm; shapeMsg = "face shape matched to source (moved up to " + Math.round(r.maxMove * 100) + "% of face width)"; }
-      }
-      if (shapeMsg) $("exprBox").textContent += "\nShape: " + shapeMsg;
-    }
+    const work = dst;   // face-shape warp removed (v1.5): swap on the original target, then enhance
 
     // 3) identity (average over all source photos)
     setPhase(2);
