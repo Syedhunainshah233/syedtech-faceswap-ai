@@ -9,6 +9,8 @@ const MODELS = {
   fan:     { file: "2dfan4.onnx",            size: 97904803 },
   xseg:    { file: "xseg_1.onnx",            size: 70324286,
              bases: ["https://huggingface.co/facefusion/models-3.1.0/resolve/main/", GH + "models-3.1.0/"] },
+  xseg3:   { file: "xseg_3.onnx",            size: 70327709,
+             bases: ["https://huggingface.co/facefusion/models-3.2.0/resolve/main/", GH + "models-3.2.0/"] },
   hyper:   { file: "hyperswap_1a_256.onnx",  size: 402742682,
              bases: ["https://huggingface.co/facefusion/models-3.3.0/resolve/main/", GH + "models-3.3.0/"] }
 };
@@ -155,7 +157,7 @@ async function fetchModel(key, onProg) {
 const makeSession = buf => ort.InferenceSession.create(buf, { executionProviders: ["wasm"], graphOptimizationLevel: "extended", enableCpuMemArena: false, enableMemPattern: false });
 
 // ---------- AI resources (must be downloaded once before any swap) ----------
-const CORE = ["scrfd", "fan", "arcface", "hyper", "xseg", "gfpgan"];   // HD enhancer is now part of the standard download
+const CORE = ["scrfd", "fan", "arcface", "hyper", "xseg", "xseg3", "gfpgan"];   // HD enhancer is now part of the standard download
 let hdReady = false;
 const mb = b => Math.round(b / 1048576);
 async function isCached(key) {
@@ -266,6 +268,7 @@ function explain(e) {
   return m;
 }
 
+async function relAll(s) { for (const x of [].concat(s || [])) { try { await x.release(); } catch (e) {} } }
 // ---------- landmarks / masks helpers ----------
 async function refineFace(sess, img, f) {
   try {
@@ -370,8 +373,9 @@ async function run() {
 
     // 5) smart face mask (keeps hair, hands, glasses, hats from the original)
     setPhase(4);
-    buf = await fetchModel("xseg", P(67, 71)); setProg(71, "Finding exact face area..."); await tick();
-    sess = await makeSession(buf); buf = null;
+    buf = await fetchModel("xseg", P(67, 69)); setProg(69, "Finding exact face area and anything in front of it (hands, objects)..."); await tick();
+    sess = [await makeSession(buf)]; buf = null;
+    buf = await fetchModel("xseg3", P(69, 71)); sess.push(await makeSession(buf)); buf = null;
     for (const s of swaps) { const oc = await FS.occlusion(ort, sess, work, s.r.M); for (let i = 0; i < oc.length; i++) s.r.mask[i] *= oc[i]; }
 
     // 6) blend (+ HD restoration)
@@ -391,7 +395,7 @@ async function run() {
         }
       } finally { await g.release(); }
     }
-    await sess.release(); sess = null;
+    await relAll(sess); sess = null;
     // open mouth: keep the natural inner mouth of the target
     if (keepM) for (const s of swaps) if (s.face.lm && s.face.pose.mouth > MOUTH_OPEN) cur = keepMouth(cur, work, s.face.lm, s.face.box[2] - s.face.box[0]);
     setProg(97, "Finishing..."); await tick();
@@ -408,7 +412,7 @@ async function run() {
     const t0 = performance.now();
     while (true) { await raf(); const k = Math.min(1, (performance.now() - t0) / 1100); last.pos = 1 - k * k * (3 - 2 * k); drawCmp(); if (k >= 1) break; }
   } catch (e) {
-    if (sess) { try { await sess.release(); } catch (_) {} }
+    await relAll(sess);
     $("setupArea").hidden = false; $("goBar").hidden = false;
     if (String(e && e.message) === "Cancelled.") { status("Cancelled."); } else { status("Error: " + explain(e)); toast("Something went wrong. See the message above.", "err"); console.error(e); }
   }

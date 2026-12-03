@@ -125,7 +125,7 @@ function watermark(ctx, w, h) {
   ctx.strokeText("AI generated", w - 10, h - 10); ctx.fillText("AI generated", w - 10, h - 10);
 }
 const center = b => [(b[0] + b[2]) / 2, (b[1] + b[3]) / 2];
-async function rel(s) { if (s) { try { await s.release(); } catch (e) {} } }
+async function rel(s) { for (const x of [].concat(s || [])) { try { await x.release(); } catch (e) {} } }
 
 // ---------- main video swap ----------
 async function runVideo() {
@@ -170,36 +170,60 @@ async function runVideo() {
 
     setPhase(3); setProg(8, "Loading swap models (needs about 2 GB RAM)..."); await tick();
     buf = await fetchModel("hyper", () => {}); hyper = await makeSession(buf); buf = null;
-    buf = await fetchModel("xseg", () => {}); xs = await makeSession(buf); buf = null;
+    buf = await fetchModel("xseg", () => {}); xs = [await makeSession(buf)]; buf = null;
+    buf = await fetchModel("xseg3", () => {}); xs.push(await makeSession(buf)); buf = null;
     if (hd) { setProg(10, "Loading HD enhancer..."); buf = await fetchModel("gfpgan", () => {}); gf = await makeSession(buf); buf = null; }
 
     enc = await makeEncoder(f0.width, f0.height, fps);
     const out = document.createElement("canvas"); out.width = f0.width; out.height = f0.height; const octx = out.getContext("2d");
     const sc = $("scanCanvas"), ps = Math.min(1, 480 / f0.width); sc.width = Math.round(f0.width * ps); sc.height = Math.round(f0.height * ps); sc.style.display = "block";
     const sctx = sc.getContext("2d");
-    let prevK = null, swapped = 0; const t0 = performance.now();
+    // One-Euro filter on the 5 landmarks (in face-width units): kills jitter when still, follows fast moves
+    const oe = { x: null, dx: null, t: 0 }, MINC = 1.0, BETA = 8, DC = 1.0, Te = 1 / fps;
+    const alphaOf = fc => 1 / (1 + 1 / (2 * Math.PI * fc * Te));
+    function smooth(k, fw) {
+      const z = k.flat().map(v => v / fw);
+      if (!oe.x) { oe.x = z; oe.dx = z.map(() => 0); return k; }
+      const ad = alphaOf(DC), nx = [];
+      for (let j = 0; j < z.length; j++) {
+        const d = (z[j] - oe.x[j]) / Te; oe.dx[j] = oe.dx[j] + ad * (d - oe.dx[j]);
+        const a = alphaOf(MINC + BETA * Math.abs(oe.dx[j])); nx.push(oe.x[j] + a * (z[j] - oe.x[j]));
+      }
+      oe.x = nx; const out = []; for (let j = 0; j < 5; j++) out.push([nx[j * 2] * fw, nx[j * 2 + 1] * fw]); return out;
+    }
+    const resetTrack = () => { oe.x = null; vel = null; lastK = null; prevMask = null; prevM = null; };
+    let vel = null, lastK = null, coast = 0, prevMask = null, prevM = null, swapped = 0, held = 0; const COAST = Math.max(3, Math.round(fps * 0.6));
+    const t0 = performance.now();
     for (let i = 0; i < N; i++) {
       if (vStop) throw new Error("Stopped.");
       let frame = f0; if (i > 0) { await seekTo(v, Math.min(dur - 0.01, i / fps)); frame = grab(v, maxSide); }
-      const all = await FS.detectAll(ort, det, frame);
-      let face = null;
-      if (all) {
-        const tc = center(track.box), tw = track.box[2] - track.box[0]; let bd = 1e9;
-        for (const f of all) { const c = center(f.box), d = Math.hypot(c[0] - tc[0], c[1] - tc[1]); if (d < bd) { bd = d; face = f; } }
-        if (bd > tw * 0.9) face = null;                                  // that is a different person
-      }
-      let img = frame;
+      const tw = track.box[2] - track.box[0], tc = center(track.box);
+      const pick = all => { let best = null, bd = 1e9; for (const f of all || []) { const c = center(f.box), d = Math.hypot(c[0] - tc[0], c[1] - tc[1]); if (d < bd) { bd = d; best = f; } } return bd <= tw * (1 + 0.5 * coast) ? best : null; };
+      let face = pick(await FS.detectAll(ort, det, frame));
+      if (!face) face = pick(await FS.detectAll(ort, det, frame, 0.25));                 // hand / blur in front: try harder
+      let k = null;
       if (face) {
-        track = face;
-        let k = face.kps;
-        if (prevK) {                                                     // smooth small jitter, follow real movement
-          const mv = k.reduce((s, p, j) => s + Math.hypot(p[0] - prevK[j][0], p[1] - prevK[j][1]), 0) / 5;
-          const a = Math.min(1, 0.4 + mv / (0.04 * (face.box[2] - face.box[0])));
-          k = k.map((p, j) => [prevK[j][0] + (p[0] - prevK[j][0]) * a, prevK[j][1] + (p[1] - prevK[j][1]) * a]);
-        }
-        prevK = k;
+        track = face; coast = 0;
+        const raw = face.kps;
+        if (lastK) vel = raw.map((p, j) => [p[0] - lastK[j][0], p[1] - lastK[j][1]]);
+        k = smooth(raw, tw); lastK = raw;
+      } else if (lastK && coast < COAST) {                                          // face hidden for a moment: keep swapping
+        coast++; const damp = Math.pow(0.6, coast);
+        const pred = lastK.map((p, j) => vel ? [p[0] + vel[j][0] * damp, p[1] + vel[j][1] * damp] : p.slice());
+        lastK = pred; k = smooth(pred, tw); held++;
+        const dx = pred[2][0] - (track.kps ? track.kps[2][0] : pred[2][0]), dy = pred[2][1] - (track.kps ? track.kps[2][1] : pred[2][1]);
+        track = { box: [track.box[0] + dx, track.box[1] + dy, track.box[2] + dx, track.box[3] + dy], kps: pred };
+      } else resetTrack();
+      let img = frame;
+      if (k) {
         const r = await FS.swapHyper(ort, hyper, frame, k, lat); r.pred = FS.sharpen(r.pred, sharp);
-        const oc = await FS.occlusion(ort, xs, frame, r.M); for (let j = 0; j < oc.length; j++) r.mask[j] *= oc[j];
+        const oc = await FS.occlusion(ort, xs, frame, r.M);
+        const m = new Float32Array(oc.length); for (let j = 0; j < oc.length; j++) m[j] = r.mask[j] * oc[j];
+        if (prevMask) {                                                                 // temporal smoothing of the mask
+          const w = FS.warpMask(prevMask, prevM, r.M);
+          for (let j = 0; j < m.length; j++) if (w[j] >= 0) m[j] = 0.72 * m[j] + 0.28 * w[j];
+        }
+        prevMask = m; prevM = r.M; r.mask = m;
         img = { data: FS.pasteHyper(frame, r.pred, r.mask, r.M, 256, { match }), width: frame.width, height: frame.height };
         if (gf) {
           const e = await FS.enhance(ort, gf, img, k), half = e.M.map(q => q / 2);
@@ -207,7 +231,7 @@ async function runVideo() {
           img = { data: FS.pasteHyper(img, e.pred, e.mask, e.M, 512, { alpha: hd }), width: frame.width, height: frame.height };
         }
         swapped++;
-      } else prevK = null;
+      }
       octx.putImageData(new ImageData(img.data, img.width, img.height), 0, 0); watermark(octx, out.width, out.height);
       await enc.add(out, i);
       sctx.drawImage(out, 0, 0, sc.width, sc.height);

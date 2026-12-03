@@ -335,14 +335,32 @@
     for (let y = 0; y < size; y++) for (let x = 0; x < size; x++) { let v = 0; for (let i = -R; i <= R; i++) v += tmp[Math.min(size - 1, Math.max(0, y + i)) * size + x] * k[i + R]; out[y * size + x] = v; }
     return out;
   }
+  // session can be one XSeg model or an array of them: the masks are combined with MIN, so anything that
+  // ANY model sees in front of the face (hand, cup, phone, hair, glasses) is kept from the original photo.
   async function occlusion(ort, session, img, M) {
-    const t = cropTensor(img, M, 256, 0, 255, true), plane = 256 * 256, nhwc = new Float32Array(plane * 3);
-    for (let i = 0; i < plane; i++) for (let c = 0; c < 3; c++) nhwc[i * 3 + c] = t[c * plane + i];
-    const out = await session.run({ input: new ort.Tensor("float32", nhwc, [1, 256, 256, 3]) });
-    const o = (out["output"] || out[Object.keys(out)[0]]).data, m = new Float32Array(plane);
-    for (let i = 0; i < plane; i++) m[i] = Math.min(1, Math.max(0, o[i]));
+    const list = Array.isArray(session) ? session.filter(Boolean) : [session];
+    const t = cropTensor(img, M, 256, 0, 255, true), plane = 256 * 256, m = new Float32Array(plane).fill(1);
+    for (const s of list) {
+      const nhwc = new Float32Array(plane * 3);                       // fresh buffer per run (the worker takes ownership)
+      for (let i = 0; i < plane; i++) for (let c = 0; c < 3; c++) nhwc[i * 3 + c] = t[c * plane + i];
+      const out = await s.run({ input: new ort.Tensor("float32", nhwc, [1, 256, 256, 3]) });
+      const o = (out["output"] || out[Object.keys(out)[0]]).data;
+      for (let i = 0; i < plane; i++) m[i] = Math.min(m[i], Math.min(1, Math.max(0, o[i])));
+    }
     const b = gauss(m, 256, 5); for (let i = 0; i < plane; i++) b[i] = (Math.min(1, Math.max(0.5, b[i])) - 0.5) * 2;
     return b;
+  }
+  // carry a 256-crop mask from the previous video frame into the current crop (for flicker-free masks)
+  function warpMask(prev, Mprev, Mcur) {
+    const IM = invert(Mcur), out = new Float32Array(256 * 256);
+    for (let v = 0; v < 256; v++) for (let u = 0; u < 256; u++) {
+      const x = IM[0] * u + IM[1] * v + IM[2], y = IM[3] * u + IM[4] * v + IM[5];
+      const pu = Mprev[0] * x + Mprev[1] * y + Mprev[2], pv = Mprev[3] * x + Mprev[4] * y + Mprev[5];
+      if (pu < 0 || pv < 0 || pu > 255 || pv > 255) { out[v * 256 + u] = -1; continue; }
+      const u0 = Math.floor(pu), v0 = Math.floor(pv), u1 = Math.min(255, u0 + 1), v1 = Math.min(255, v0 + 1), tu = pu - u0, tv = pv - v0;
+      out[v * 256 + u] = (prev[v0 * 256 + u0] * (1 - tu) + prev[v0 * 256 + u1] * tu) * (1 - tv) + (prev[v1 * 256 + u0] * (1 - tu) + prev[v1 * 256 + u1] * tu) * tv;
+    }
+    return out;
   }
 
   // ---------- face restoration (GFPGAN 1.4, 512px) : removes blur / adds detail ----------
@@ -398,5 +416,5 @@
     return out;
   }
 
-  return { similarity, invert, template, detect, detectAll, enhance, landmarks68, kps5From68, analyzePose, occlusion, reshapeFace, embed, swap, swapHyper, pasteHyper, sharpen, paste, cropTensor };
+  return { similarity, invert, template, detect, detectAll, enhance, landmarks68, kps5From68, analyzePose, occlusion, warpMask, reshapeFace, embed, swap, swapHyper, pasteHyper, sharpen, paste, cropTensor };
 });
