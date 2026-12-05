@@ -6,6 +6,8 @@ const MODELS = {
   scrfd:   { file: "scrfd_2.5g.onnx",        size: 3295067 },
   arcface: { file: "arcface_w600k_r50.onnx", size: 174388474 },
   gfpgan:  { file: "gfpgan_1.4.onnx",        size: 340299087 },
+  gpen512: { file: "gpen_bfr_512.onnx",      size: 284340240 },
+  gpen1024:{ file: "gpen_bfr_1024.onnx",     size: 285203703 },
   fan:     { file: "2dfan4.onnx",            size: 97904803 },
   xseg:    { file: "xseg_1.onnx",            size: 70324286,
              bases: ["https://huggingface.co/facefusion/models-3.1.0/resolve/main/", GH + "models-3.1.0/"] },
@@ -35,15 +37,25 @@ function setPhase(n) { for (let i = 1; i <= 4; i++) $("ph" + i).className = i < 
 
 let cacheWarn = false, busy = false;
 let last = { orig: null, result: null, pos: 0 };
-try { ort.env.wasm.wasmPaths = { mjs: ORT_DIST + "ort-wasm-simd-threaded.mjs", wasm: ORT_DIST + "ort-wasm-simd-threaded.wasm" }; ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1; ort.env.wasm.proxy = true; } catch (e) {}
+// Engine: "cpu" (WASM in a worker, stable) or "gpu" (WebGPU, experimental: much faster on phones whose WebView supports it).
+const ENGINE = (() => { try { return localStorage.getItem("fs_engine") === "gpu" && "gpu" in navigator ? "gpu" : "cpu"; } catch (e) { return "cpu"; } })();
+try {
+  const v = ENGINE === "gpu" ? ".jsep" : "";                      // the JSEP build contains the WebGPU backend
+  ort.env.wasm.wasmPaths = { mjs: ORT_DIST + "ort-wasm-simd-threaded" + v + ".mjs", wasm: ORT_DIST + "ort-wasm-simd-threaded" + v + ".wasm" };
+  ort.env.wasm.numThreads = self.crossOriginIsolated ? Math.min(4, navigator.hardwareConcurrency || 1) : 1;
+  ort.env.wasm.proxy = ENGINE !== "gpu";                         // WebGPU cannot run in the proxy worker
+} catch (e) {}
 
 // ---------- settings persistence ----------
 function bindRange(id, valId, key, def) {
   const el = $(id), v = store.get(key); if (v !== null) el.value = v; $(valId).textContent = el.value + "%";
   el.addEventListener("input", () => { $(valId).textContent = el.value + "%"; store.set(key, el.value); });
 }
+for (const [id, key] of [["boostSel", "fs_boost"], ["enhSel", "fs_enh"]]) { const v = store.get(key); if (v !== null) $(id).value = v; $(id).addEventListener("change", () => store.set(key, $(id).value)); }
 bindRange("matchRange", "matchVal", "fs_match"); bindRange("sharpRange", "sharpVal", "fs_sharp"); bindRange("hdRange", "hdVal", "fs_hd");
 $("baseUrl").value = store.get("fs_base") || "";
+$("engineSel").value = ENGINE; $("engineNote").textContent = ENGINE === "gpu" ? "GPU mode is on. If results look wrong or the app closes, switch back to CPU." : "CPU works on every phone. Try GPU for 2–10× more speed if your phone supports WebGPU.";
+$("engineSel").addEventListener("change", () => { store.set("fs_engine", $("engineSel").value); toast("Restarting the AI engine..."); setTimeout(() => location.reload(), 600); });
 $("keepMouth").checked = store.get("fs_mouth") !== "0"; $("keepMouth").addEventListener("change", () => store.set("fs_mouth", $("keepMouth").checked ? "1" : "0"));
 $("baseUrl").addEventListener("change", () => { store.set("fs_base", $("baseUrl").value.trim()); checkResources(); });
 $("clearBtn").addEventListener("click", async () => {
@@ -154,10 +166,48 @@ async function fetchModel(key, onProg) {
   }
   throw new Error("Model download failed (" + m.file + "). Check your internet connection.\n" + errors.join("\n"));
 }
-const makeSession = buf => ort.InferenceSession.create(buf, { executionProviders: ["wasm"], graphOptimizationLevel: "extended", enableCpuMemArena: false, enableMemPattern: false });
+let gpuState = null;                                              // null = unknown, true = usable, false = not available / failed
+async function gpuUsable() {
+  if (ENGINE !== "gpu") return false;
+  if (gpuState === null) {
+    try { const ad = navigator.gpu && await navigator.gpu.requestAdapter({ powerPreference: "high-performance" }); gpuState = !!(ad && ad.features && ad.features.has("shader-f16")); }   // the swap model needs 16-bit float shaders
+    catch (e) { gpuState = false; }
+    if (!gpuState) toast("GPU mode is not supported on this phone, using CPU.", "err");
+  }
+  return gpuState;
+}
+const SESS_OPTS = { graphOptimizationLevel: "extended", enableCpuMemArena: false, enableMemPattern: false };
+// gpuKey: name of the model, given only for the heavy models (swap + enhancer) that are worth running on the GPU.
+// If the GPU cannot create or run the model, it is reloaded on the CPU automatically and the run is repeated.
+async function makeSession(buf, gpuKey) {
+  const cpu = b => ort.InferenceSession.create(b, Object.assign({ executionProviders: ["wasm"] }, SESS_OPTS));
+  if (typeof gpuKey !== "string" || !(await gpuUsable())) return cpu(buf);
+  let g;
+  try { g = await ort.InferenceSession.create(buf, Object.assign({ executionProviders: ["webgpu"] }, SESS_OPTS)); }
+  catch (e) { console.warn("WebGPU session failed, using CPU", e); return cpu(buf); }
+  buf = null;
+  let c = null;
+  const w = {
+    onGpu: true,
+    async run(feeds) {
+      if (!c) { try { return await g.run(feeds); } catch (e) { console.warn("WebGPU run failed, using CPU", e); toast("GPU could not run this model, using CPU.", "err"); w.onGpu = false; try { await g.release(); } catch (_) {} c = await cpu(await fetchModel(gpuKey, () => {})); } }
+      return c.run(feeds);
+    },
+    async release() { try { await (c || g).release(); } catch (e) {} }
+  };
+  return w;
+}
+// a swap result that is clearly broken (some phone GPUs give NaN / flat output) -> redo on CPU
+function swapLooksBroken(r) {
+  const d = r.pred.data; let s = 0, s2 = 0, n = 0, m = 0;
+  for (let i = 0; i < d.length; i += 4 * 97) { const v = d[i + 1]; s += v; s2 += v * v; n++; }
+  for (let i = 0; i < r.mask.length; i += 97) m += r.mask[i];
+  const mean = s / n, sd = Math.sqrt(Math.max(0, s2 / n - mean * mean)), mm = m / Math.ceil(r.mask.length / 97);
+  return !(sd > 4 && mm > 0.05 && mm < 0.98);
+}
 
 // ---------- AI resources (must be downloaded once before any swap) ----------
-const CORE = ["scrfd", "fan", "arcface", "hyper", "xseg", "xseg3", "gfpgan"];   // HD enhancer is now part of the standard download
+const CORE = ["scrfd", "fan", "arcface", "hyper", "xseg", "xseg3", "gpen512"];   // GPEN 512 enhancer: sharper and keeps identity better than GFPGAN (measured)
 let hdReady = false;
 const mb = b => Math.round(b / 1048576);
 async function isCached(key) {
@@ -168,13 +218,16 @@ function paintRes(msg) {
   const need = CORE.filter(k => !MODELS[k].have).reduce((s, k) => s + MODELS[k].size, 0);
   $("resState").textContent = resReady ? "Ready ✓" : "Not downloaded"; $("resState").className = resReady ? "ok-t" : "bad-t";
   $("resBtn").hidden = resReady; $("resBtn").disabled = busy; $("resBtn").textContent = "Download resources (about " + mb(need) + " MB)";
-  $("hdBtn").hidden = true; $("hdBtn").disabled = busy;
+  $("hdBtn").hidden = !resReady || !!MODELS.gpen1024.have; $("hdBtn").disabled = busy;
+  $("hdBtn").textContent = "Download Ultra HD enhancer (GPEN 1024, 272 MB, optional)";
+  const uo = $("enhSel").querySelector('option[value="gpen1024"]'); uo.disabled = !MODELS.gpen1024.have;
+  if (!MODELS.gpen1024.have && $("enhSel").value === "gpen1024") $("enhSel").value = "gpen512";
   $("hdRange").disabled = !hdReady; $("hdNote").textContent = hdReady ? "Restores skin detail so the face is not blurry." : "Available after the AI resources are downloaded.";
   $("resText").textContent = msg || (resReady ? "Everything needed is stored on your phone. Swaps work offline." : "Download the AI models once (Wi-Fi recommended, keep the app open). You can start swapping when it finishes.");
 }
 async function checkResources() {
   for (const k of Object.keys(MODELS)) MODELS[k].have = await isCached(k);
-  resReady = CORE.every(k => MODELS[k].have); hdReady = !!MODELS.gfpgan.have; paintRes(); refresh();
+  resReady = CORE.every(k => MODELS[k].have); hdReady = !!MODELS.gpen512.have; paintRes(); refresh();
 }
 async function downloadPack(keys) {
   if (busy) return; busy = true; refresh(); paintRes("Starting download...");
@@ -192,7 +245,7 @@ async function downloadPack(keys) {
   busy = false; $("resTrack").hidden = true; await checkResources();
 }
 $("resBtn").addEventListener("click", () => downloadPack(CORE));
-$("hdBtn").addEventListener("click", () => downloadPack(["gfpgan"]));
+$("hdBtn").addEventListener("click", () => downloadPack(["gpen1024"]));
 
 // ---------- face chooser (when a photo has several faces) ----------
 function chooseFaces(img, faces, title, multi) {
@@ -296,10 +349,21 @@ function keepMouth(cur, orig, lm, faceW) {
   }
   return { data: out, width: cur.width, height: cur.height };
 }
+// Detail level: 1 = 256px swap, 2 = 512px, 3 = 768px ("pixel boost": 4x / 9x the work, more skin detail on big faces)
+function boostFor(face) {
+  const v = $("boostSel").value, fw = face.box[2] - face.box[0];
+  return v === "auto" ? (fw >= 520 ? 3 : fw >= 200 ? 2 : 1) : Math.max(1, Math.min(3, +v || 1));
+}
+const enhKey = () => ($("enhSel").value === "gpen1024" && MODELS.gpen1024.have) ? "gpen1024" : "gpen512";
+const enhSize = key => key === "gpen1024" ? 1024 : 512;
+async function faceMask(xsess, img, r) {             // XSeg occlusion mask (256) brought to the crop size of r
+  const k = r.size / 256, oc = await FS.occlusion(ort, xsess, img, r.M.map(v => v / k));
+  return r.size === 256 ? oc : upMask(oc, r.size);
+}
 function upMask(m256, size) {
-  const o = new Float32Array(size * size), s = 255 / (size - 1);
-  for (let y = 0; y < size; y++) { const fy = y * s, y0 = Math.floor(fy), y1 = Math.min(255, y0 + 1), ty = fy - y0;
-    for (let x = 0; x < size; x++) { const fx = x * s, x0 = Math.floor(fx), x1 = Math.min(255, x0 + 1), tx = fx - x0;
+  const o = new Float32Array(size * size), s = 256 / size;
+  for (let y = 0; y < size; y++) { const fy = Math.min(255, y * s), y0 = Math.floor(fy), y1 = Math.min(255, y0 + 1), ty = fy - y0;
+    for (let x = 0; x < size; x++) { const fx = Math.min(255, x * s), x0 = Math.floor(fx), x1 = Math.min(255, x0 + 1), tx = fx - x0;
       o[y * size + x] = (m256[y0 * 256 + x0] * (1 - tx) + m256[y0 * 256 + x1] * tx) * (1 - ty) + (m256[y1 * 256 + x0] * (1 - tx) + m256[y1 * 256 + x1] * tx) * ty; } }
   return o;
 }
@@ -362,11 +426,16 @@ async function run() {
     // 4) swap each selected face
     setPhase(3);
     buf = await fetchModel("hyper", P(32, 54)); setProg(54, "Loading swap model (needs ~1.6 GB RAM)..."); await tick();
-    sess = await makeSession(buf); buf = null;
+    sess = await makeSession(buf, "hyper"); buf = null;
     const swaps = [];
     for (let k = 0; k < tSel.length; k++) {
-      setProg(56 + 10 * k / tSel.length, "Swapping face " + (k + 1) + " of " + tSel.length + " (can take 10–40 s)..."); await tick();
-      const face = tAll[tSel[k]], r = await FS.swapHyper(ort, sess, work, face.k, lat);
+      const face = tAll[tSel[k]], bst = boostFor(face);
+      setProg(56 + 10 * k / tSel.length, "Swapping face " + (k + 1) + " of " + tSel.length + " at " + 256 * bst + " px (can take " + (bst === 1 ? "10–40 s" : bst === 2 ? "40 s – 2 min" : "1–4 min") + ")..."); await tick();
+      let r = await FS.swapHyper(ort, sess, work, face.k, lat, bst);
+      if (sess.onGpu && swapLooksBroken(r)) {
+        toast("GPU gave a bad result, switching to CPU for this swap.", "err"); await sess.release();
+        sess = await makeSession(await fetchModel("hyper", () => {})); r = await FS.swapHyper(ort, sess, work, face.k, lat, bst);
+      }
       r.pred = FS.sharpen(r.pred, sharp); swaps.push({ r, face });
     }
     await sess.release(); sess = null;
@@ -376,22 +445,21 @@ async function run() {
     buf = await fetchModel("xseg", P(67, 69)); setProg(69, "Finding exact face area and anything in front of it (hands, objects)..."); await tick();
     sess = [await makeSession(buf)]; buf = null;
     buf = await fetchModel("xseg3", P(69, 71)); sess.push(await makeSession(buf)); buf = null;
-    for (const s of swaps) { const oc = await FS.occlusion(ort, sess, work, s.r.M); for (let i = 0; i < oc.length; i++) s.r.mask[i] *= oc[i]; }
+    for (const s of swaps) { const oc = await faceMask(sess, work, s.r); for (let i = 0; i < oc.length; i++) s.r.mask[i] *= oc[i]; }
 
     // 6) blend (+ HD restoration)
     setProg(73, "Blending..."); await tick();
     let cur = work;
-    for (const s of swaps) cur = { data: FS.pasteHyper(cur, s.r.pred, s.r.mask, s.r.M, 256, { match }), width: dst.width, height: dst.height };
+    for (const s of swaps) cur = { data: FS.pasteHyper(cur, s.r.pred, s.r.mask, s.r.M, s.r.size, { match }), width: dst.width, height: dst.height };
     if (hd > 0) {
-      buf = await fetchModel("gfpgan", P(74, 88)); setProg(88, "Loading HD detail model..."); await tick();
-      const g = await makeSession(buf); buf = null;
+      const ek = enhKey(); buf = await fetchModel(ek, P(74, 88)); setProg(88, "Loading HD enhancer (" + (ek === "gpen1024" ? "Ultra 1024" : "GPEN 512") + ")..."); await tick();
+      const g = await makeSession(buf, ek); buf = null;
       try {
         for (let k = 0; k < swaps.length; k++) {
           setProg(89 + 6 * k / swaps.length, "Restoring detail " + (k + 1) + " of " + swaps.length + " (10–60 s)..."); await tick();
-          const e = await FS.enhance(ort, g, cur, swaps[k].face.k);
-          const half = e.M.map((v, i) => i === 2 || i === 5 ? v / 2 : v / 2);                 // 512-crop -> 256-crop coordinates
-          e.mask = upMask(await FS.occlusion(ort, sess, cur, half), 512);
-          cur = { data: FS.pasteHyper(cur, e.pred, e.mask, e.M, 512, { alpha: hd }), width: dst.width, height: dst.height };
+          const e = await FS.enhance(ort, g, cur, swaps[k].face.k, enhSize(ek));
+          e.mask = await faceMask(sess, cur, e);
+          cur = { data: FS.pasteHyper(cur, e.pred, e.mask, e.M, e.size, { alpha: hd }), width: dst.width, height: dst.height };
         }
       } finally { await g.release(); }
     }

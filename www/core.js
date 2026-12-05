@@ -215,19 +215,27 @@
   // ---------- 256px swapper (hyperswap_1a_256): no emap, model also returns a face mask ----------
   const T256 = [[0.36167656, 0.40387734], [0.63696719, 0.40235469], [0.50019687, 0.56044219], [0.38710391, 0.72160547], [0.61507734, 0.72034453]]
     .map(p => [p[0] * 256, p[1] * 256]);
-  async function swapHyper(ort, session, img, kps, latent) {
-    const M = similarity(kps, T256), t = cropTensor(img, M, 256, 127.5, 127.5);
-    const out = await session.run({
-      target: new ort.Tensor("float32", t, [1, 3, 256, 256]),
-      source: new ort.Tensor("float32", Float32Array.from(latent), [1, 512])   // copy: the worker takes ownership of tensor buffers
-    });
-    const o = out["output"].data, mk = out["mask"].data, plane = 256 * 256;
-    const rgba = new Uint8ClampedArray(plane * 4), mask = new Float32Array(plane);
-    for (let i = 0; i < plane; i++) {
-      for (let c = 0; c < 3; c++) rgba[i * 4 + c] = (o[c * plane + i] + 1) * 127.5;
-      rgba[i * 4 + 3] = 255; mask[i] = Math.min(1, Math.max(0, mk[i]));
+  // boost n>1 = "pixel boost": the face is cropped at 256*n px and split into n*n interleaved 256px sub-images
+  // (every n-th pixel), each is swapped, then they are woven back together -> a 512/768px swapped face with more detail.
+  async function swapHyper(ort, session, img, kps, latent, boost) {
+    const n = Math.max(1, Math.min(4, boost | 0 || 1)), size = 256 * n;
+    const M = similarity(kps, T256.map(p => [p[0] * n, p[1] * n])), full = cropTensor(img, M, size, 127.5, 127.5);
+    const plane = size * size, sp = 256 * 256, rgba = new Uint8ClampedArray(plane * 4), mask = new Float32Array(plane);
+    for (let i = 0; i < n; i++) for (let j = 0; j < n; j++) {
+      const t = new Float32Array(3 * sp);
+      for (let c = 0; c < 3; c++) for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++) t[c * sp + y * 256 + x] = full[c * plane + (y * n + i) * size + x * n + j];
+      const out = await session.run({
+        target: new ort.Tensor("float32", t, [1, 3, 256, 256]),
+        source: new ort.Tensor("float32", Float32Array.from(latent), [1, 512])   // copy: the worker takes ownership of tensor buffers
+      });
+      const o = out["output"].data, mk = out["mask"].data;
+      for (let y = 0; y < 256; y++) for (let x = 0; x < 256; x++) {
+        const s = y * 256 + x, d = (y * n + i) * size + x * n + j;
+        for (let c = 0; c < 3; c++) rgba[d * 4 + c] = (o[c * sp + s] + 1) * 127.5;
+        rgba[d * 4 + 3] = 255; mask[d] = Math.min(1, Math.max(0, mk[s]));
+      }
     }
-    return { pred: { data: rgba, width: 256, height: 256 }, mask, M, size: 256 };
+    return { pred: { data: rgba, width: size, height: size }, mask, M, size };
   }
   // ---------- face-shape transfer: warp the target's jaw / cheeks / chin into the SOURCE face shape ----------
   // Thin-plate spline through control points; background, hair and neck are pulled in or pushed out smoothly
@@ -351,26 +359,27 @@
     return b;
   }
   // carry a 256-crop mask from the previous video frame into the current crop (for flicker-free masks)
-  function warpMask(prev, Mprev, Mcur) {
-    const IM = invert(Mcur), out = new Float32Array(256 * 256);
-    for (let v = 0; v < 256; v++) for (let u = 0; u < 256; u++) {
+  function warpMask(prev, Mprev, Mcur, size) {
+    const S = size || 256, mx = S - 1, IM = invert(Mcur), out = new Float32Array(S * S);
+    for (let v = 0; v < S; v++) for (let u = 0; u < S; u++) {
       const x = IM[0] * u + IM[1] * v + IM[2], y = IM[3] * u + IM[4] * v + IM[5];
       const pu = Mprev[0] * x + Mprev[1] * y + Mprev[2], pv = Mprev[3] * x + Mprev[4] * y + Mprev[5];
-      if (pu < 0 || pv < 0 || pu > 255 || pv > 255) { out[v * 256 + u] = -1; continue; }
-      const u0 = Math.floor(pu), v0 = Math.floor(pv), u1 = Math.min(255, u0 + 1), v1 = Math.min(255, v0 + 1), tu = pu - u0, tv = pv - v0;
-      out[v * 256 + u] = (prev[v0 * 256 + u0] * (1 - tu) + prev[v0 * 256 + u1] * tu) * (1 - tv) + (prev[v1 * 256 + u0] * (1 - tu) + prev[v1 * 256 + u1] * tu) * tv;
+      if (pu < 0 || pv < 0 || pu > mx || pv > mx) { out[v * S + u] = -1; continue; }
+      const u0 = Math.floor(pu), v0 = Math.floor(pv), u1 = Math.min(mx, u0 + 1), v1 = Math.min(mx, v0 + 1), tu = pu - u0, tv = pv - v0;
+      out[v * S + u] = (prev[v0 * S + u0] * (1 - tu) + prev[v0 * S + u1] * tu) * (1 - tv) + (prev[v1 * S + u0] * (1 - tu) + prev[v1 * S + u1] * tu) * tv;
     }
     return out;
   }
 
   // ---------- face restoration (GFPGAN 1.4, 512px) : removes blur / adds detail ----------
   const TFFHQ = [[0.37691676, 0.46864664], [0.62285697, 0.46912813], [0.50123859, 0.61331904], [0.39308822, 0.72541100], [0.61150205, 0.72490465]].map(p => [p[0] * 512, p[1] * 512]);
-  async function enhance(ort, session, img, kps) {
-    const M = similarity(kps, TFFHQ), t = cropTensor(img, M, 512, 127.5, 127.5);
-    const out = await session.run({ input: new ort.Tensor("float32", t, [1, 3, 512, 512]) });
-    const o = (out["output"] || out[Object.keys(out)[0]]).data, plane = 512 * 512, rgba = new Uint8ClampedArray(plane * 4);
+  async function enhance(ort, session, img, kps, size) {
+    size = size || 512;
+    const M = similarity(kps, TFFHQ.map(p => [p[0] * size / 512, p[1] * size / 512])), t = cropTensor(img, M, size, 127.5, 127.5);
+    const out = await session.run({ input: new ort.Tensor("float32", t, [1, 3, size, size]) });
+    const o = (out["output"] || out[Object.keys(out)[0]]).data, plane = size * size, rgba = new Uint8ClampedArray(plane * 4);
     for (let i = 0; i < plane; i++) { for (let c = 0; c < 3; c++) rgba[i * 4 + c] = (o[c * plane + i] + 1) * 127.5; rgba[i * 4 + 3] = 255; }
-    return { pred: { data: rgba, width: 512, height: 512 }, mask: new Float32Array(plane).fill(1), M, size: 512 };
+    return { pred: { data: rgba, width: size, height: size }, mask: new Float32Array(plane).fill(1), M, size };
   }
   function pasteHyper(img, pred, mask, M, size, opts) {
     const w = img.width, h = img.height, out = new Uint8ClampedArray(img.data), IM = invert(M), mx = size - 1;
@@ -379,7 +388,8 @@
     let mp = [0, 0, 0], sp = [1, 1, 1], mt = [0, 0, 0], kk = [1, 1, 1];
     if (match > 0) {
       const A = [0, 0, 0], B = [0, 0, 0], A2 = [0, 0, 0], B2 = [0, 0, 0], p = [0, 0, 0], q = [0, 0, 0]; let n = 0;
-      for (let v = 56; v < 210; v += 4) for (let u = 56; u < 200; u += 4) {
+      const sc = size / 256, st = Math.max(1, Math.round(4 * sc));
+      for (let v = 56 * sc; v < 210 * sc; v += st) for (let u = 56 * sc; u < 200 * sc; u += st) {
         const x = IM[0] * u + IM[1] * v + IM[2], y = IM[3] * u + IM[4] * v + IM[5];
         if (x < 0 || y < 0 || x > w - 1 || y > h - 1) continue;
         sampleClamp(pred, u, v, p); sampleClamp(img, x, y, q); n++;

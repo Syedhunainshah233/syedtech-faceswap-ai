@@ -3,7 +3,7 @@ const fs = require("fs"), path = require("path");
 const src = path.join(__dirname, "..", "node_modules", "onnxruntime-web", "dist");
 const dst = path.join(__dirname, "..", "www", "ort");
 fs.mkdirSync(dst, { recursive: true });
-const files = ["ort.min.js", "ort-wasm-simd-threaded.mjs", "ort-wasm-simd-threaded.wasm"];
+const files = ["ort.min.js", "ort-wasm-simd-threaded.mjs", "ort-wasm-simd-threaded.wasm", "ort-wasm-simd-threaded.jsep.mjs", "ort-wasm-simd-threaded.jsep.wasm"];
 for (const f of files) {
   if (!fs.existsSync(path.join(src, f))) throw new Error("missing " + f + " in onnxruntime-web/dist");
   fs.copyFileSync(path.join(src, f), path.join(dst, f));

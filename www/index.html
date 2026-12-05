@@ -64,21 +64,27 @@
 
     <div class="card" style="margin-top:14px">
       <div class="ctl" style="margin-top:0"><div class="l"><span>Skin &amp; light match</span><b id="matchVal">70%</b></div><input type="range" id="matchRange" min="0" max="100" value="70"></div>
+      <div class="ctl"><div class="l"><span>Detail level (swap resolution)</span></div>
+        <select id="boostSel"><option value="auto" selected>Auto (best for the face size)</option><option value="1">Standard 256 px (fastest)</option><option value="2">High 512 px (4× work)</option><option value="3">Ultra 768 px (9× work, big faces)</option></select></div>
+      <div class="ctl"><div class="l"><span>Enhancer</span></div>
+        <select id="enhSel"><option value="gpen512" selected>GPEN 512 (natural, keeps your identity)</option><option value="gpen1024">GPEN 1024 Ultra HD (download first)</option></select></div>
       <div class="ctl"><div class="l"><span>HD enhance (sharper, cleaner face)</span><b id="hdVal">70%</b></div><input type="range" id="hdRange" min="0" max="100" value="70"><div class="hint" id="hdNote">Needs the optional HD detail pack (340 MB). Set 0% to skip.</div></div>
       <div class="ctl" style="margin-bottom:0"><div class="l"><span>Sharpness</span><b id="sharpVal">10%</b></div><input type="range" id="sharpRange" min="0" max="100" value="10"></div>
     </div>
 
     <div class="card" id="vidOpts" hidden>
       <div class="ctl" style="margin-top:0"><div class="l"><span>Frames per second</span></div>
-        <select id="fpsSel"><option value="8">8 fps (fastest)</option><option value="12" selected>12 fps (recommended)</option><option value="15">15 fps</option><option value="24">24 fps (smoothest, slowest)</option></select></div>
+        <select id="fpsSel"><option value="8">8 fps (fastest)</option><option value="12" selected>12 fps (recommended)</option><option value="15">15 fps</option><option value="24">24 fps (smooth)</option><option value="30">30 fps (smoothest, slowest)</option></select></div>
       <div class="ctl"><div class="l"><span>Output size</span></div>
-        <select id="resSel"><option value="1280" selected>720p (recommended)</option><option value="1920">1080p (slower)</option></select></div>
+        <select id="resSel"><option value="1280" selected>720p (recommended)</option><option value="1920">1080p (slower)</option><option value="2560">1440p (heavy phones)</option></select></div>
       <label class="chk" style="margin-top:6px"><input type="checkbox" id="vidHd"><span>HD enhance every frame (much slower, needs more RAM)</span></label>
+      <div class="ctl"><div class="l"><span>Video detail level</span></div>
+        <select id="vBoostSel"><option value="1" selected>Standard 256 px</option><option value="2">High 512 px (4× slower)</option></select></div>
       <div class="hint" id="vidEst"></div>
     </div>
     <div class="card"><label class="chk"><input type="checkbox" id="keepMouth" checked><span>Keep the natural mouth when it is open (teeth / tongue look more real)</span></label></div>
     <div class="card"><label class="chk"><input type="checkbox" id="consent"><span>These photos / videos are mine, or every person in them has given me permission. I will not use the result for anything illegal, deceptive or harmful.</span></label></div>
-    <div class="note">AI resources (about 1.2 GB, including the HD enhancer) are downloaded once and kept on your phone. Swapping needs roughly 1.6 GB of free RAM.</div>
+    <div class="note">AI resources (about 1.15 GB, including the GPEN HD enhancer) are downloaded once and kept on your phone. Swapping needs roughly 1.6 GB of free RAM.</div>
   </div>
 
   <div class="card prog" id="progCard">
@@ -129,6 +135,13 @@
   </div>
   <div class="note" id="acceptedInfo"></div>
 
+  <h2>Speed</h2>
+  <div class="card">
+    <div class="ctl" style="margin:0">Processing engine
+      <select id="engineSel"><option value="cpu">CPU (stable, every phone)</option><option value="gpu">GPU – WebGPU (experimental, much faster)</option></select>
+      <div class="hint" id="engineNote"></div></div>
+  </div>
+
   <h2>Models</h2>
   <div class="card">
     <div class="ctl" style="margin:0">Custom model download URL (optional)
@@ -142,7 +155,7 @@
 
   <h2>About</h2>
   <div class="card">
-    <b>Face Mask AI</b> · v1.7.0<br>Developer: <b>SyedTechDeveloper</b><br>
+    <b>Face Mask AI</b> · v1.8.0<br>Developer: <b>SyedTechDeveloper</b><br>
     <span style="color:var(--mut);font-size:13px">On-device processing · no accounts · no ads · no analytics. For personal, non-commercial use only. Every result carries an "AI generated" mark.</span>
   </div>
 </section>

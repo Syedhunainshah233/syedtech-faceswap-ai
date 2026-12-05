@@ -15,7 +15,7 @@ function setMode(m) {
 }
 $("modePhoto").addEventListener("click", () => setMode("photo"));
 $("modeVideo").addEventListener("click", () => setMode("video"));
-for (const id of ["fpsSel", "resSel", "vidHd"]) $(id).addEventListener("change", estimate);
+for (const id of ["fpsSel", "resSel", "vidHd", "vBoostSel"]) $(id).addEventListener("change", estimate);
 
 function waitMeta(v) {
   return new Promise((res, rej) => {
@@ -71,7 +71,7 @@ function estimate() {
   if (mode !== "video") return;
   if (!vidItem) { $("vidEst").textContent = "Longer videos are cut to the first 10 seconds. Sound is removed."; return; }
   const fps = +$("fpsSel").value, n = Math.max(1, Math.floor(vidItem.dur * fps));
-  const per = (+$("resSel").value > 1280 ? 8 : 6) + ($("vidHd").checked ? 8 : 0);   // seconds per frame, measured ~6 s at 720p on a single CPU thread
+  const per = ((+$("resSel").value > 1280 ? 8 : 6) + ($("vidHd").checked ? 8 : 0)) * (+$("vBoostSel").value === 2 ? 3 : 1) * (ENGINE === "gpu" ? 0.4 : 1);   // seconds per frame, measured ~6 s at 720p on a single CPU thread
   $("vidEst").textContent = n + " frames to process. Rough time on a phone: " + fmtTime(n * per) + " – " + fmtTime(n * per * 2.5) + ". Keep the app open and the screen on.";
 }
 
@@ -169,10 +169,11 @@ async function runVideo() {
     await rel(sess); sess = null;
 
     setPhase(3); setProg(8, "Loading swap models (needs about 2 GB RAM)..."); await tick();
-    buf = await fetchModel("hyper", () => {}); hyper = await makeSession(buf); buf = null;
+    buf = await fetchModel("hyper", () => {}); hyper = await makeSession(buf, "hyper"); buf = null;
     buf = await fetchModel("xseg", () => {}); xs = [await makeSession(buf)]; buf = null;
     buf = await fetchModel("xseg3", () => {}); xs.push(await makeSession(buf)); buf = null;
-    if (hd) { setProg(10, "Loading HD enhancer..."); buf = await fetchModel("gfpgan", () => {}); gf = await makeSession(buf); buf = null; }
+    const ek = enhKey(); if (hd) { setProg(10, "Loading HD enhancer..."); buf = await fetchModel(ek, () => {}); gf = await makeSession(buf, ek); buf = null; }
+    const vBoost = +$("vBoostSel").value || 1;
 
     enc = await makeEncoder(f0.width, f0.height, fps);
     const out = document.createElement("canvas"); out.width = f0.width; out.height = f0.height; const octx = out.getContext("2d");
@@ -216,19 +217,21 @@ async function runVideo() {
       } else resetTrack();
       let img = frame;
       if (k) {
-        const r = await FS.swapHyper(ort, hyper, frame, k, lat); r.pred = FS.sharpen(r.pred, sharp);
-        const oc = await FS.occlusion(ort, xs, frame, r.M);
+        let r = await FS.swapHyper(ort, hyper, frame, k, lat, vBoost);
+        if (hyper.onGpu && swapLooksBroken(r)) { toast("GPU gave a bad result, switching to CPU.", "err"); await rel(hyper); hyper = await makeSession(await fetchModel("hyper", () => {})); r = await FS.swapHyper(ort, hyper, frame, k, lat, vBoost); }
+        r.pred = FS.sharpen(r.pred, sharp);
+        const oc = await faceMask(xs, frame, r);
         const m = new Float32Array(oc.length); for (let j = 0; j < oc.length; j++) m[j] = r.mask[j] * oc[j];
-        if (prevMask) {                                                                 // temporal smoothing of the mask
-          const w = FS.warpMask(prevMask, prevM, r.M);
+        if (prevMask && prevMask.length === r.mask.length) {                                                                 // temporal smoothing of the mask
+          const w = FS.warpMask(prevMask, prevM, r.M, r.size);
           for (let j = 0; j < m.length; j++) if (w[j] >= 0) m[j] = 0.72 * m[j] + 0.28 * w[j];
         }
         prevMask = m; prevM = r.M; r.mask = m;
-        img = { data: FS.pasteHyper(frame, r.pred, r.mask, r.M, 256, { match }), width: frame.width, height: frame.height };
+        img = { data: FS.pasteHyper(frame, r.pred, r.mask, r.M, r.size, { match }), width: frame.width, height: frame.height };
         if (gf) {
-          const e = await FS.enhance(ort, gf, img, k), half = e.M.map(q => q / 2);
-          e.mask = upMask(await FS.occlusion(ort, xs, img, half), 512);
-          img = { data: FS.pasteHyper(img, e.pred, e.mask, e.M, 512, { alpha: hd }), width: frame.width, height: frame.height };
+          const e = await FS.enhance(ort, gf, img, k, enhSize(ek));
+          e.mask = await faceMask(xs, img, e);
+          img = { data: FS.pasteHyper(img, e.pred, e.mask, e.M, e.size, { alpha: hd }), width: frame.width, height: frame.height };
         }
         swapped++;
       }
