@@ -168,6 +168,7 @@ async function runVideo() {
     let nn = 0; for (let j = 0; j < 512; j++) nn += lat[j] * lat[j]; nn = Math.sqrt(nn) || 1; for (let j = 0; j < 512; j++) lat[j] /= nn;
     await rel(sess); sess = null;
 
+    const srcEye = $("eyeColor").checked ? sourceEyeColor(srcs, srcFaces) : null;
     setPhase(3); setProg(8, "Loading swap models (needs about 2 GB RAM)..."); await tick();
     buf = await fetchModel("hyper", () => {}); hyper = await makeSession(buf, "hyper"); buf = null;
     buf = await fetchModel("xseg", () => {}); xs = [await makeSession(buf)]; buf = null;
@@ -233,6 +234,7 @@ async function runVideo() {
           e.mask = await faceMask(xs, img, e);
           img = { data: FS.pasteHyper(img, e.pred, e.mask, e.M, e.size, { alpha: hd }), width: frame.width, height: frame.height };
         }
+        if (srcEye) img = FS.transferEyeColor(img, FS.eyesOf(k, null), srcEye, 1).img;
         swapped++;
       }
       octx.putImageData(new ImageData(img.data, img.width, img.height), 0, 0); watermark(octx, out.width, out.height);

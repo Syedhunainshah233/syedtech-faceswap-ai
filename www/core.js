@@ -371,6 +371,116 @@
     return out;
   }
 
+  // ---------- eye colour: copy the iris colour of the SOURCE face onto the swapped face ----------
+  // The swap model keeps the target's iris colour (e.g. green); here the iris is found around each eye centre
+  // (darkest round area inside the eye), and its colour is moved to the source's iris colour in Lab space,
+  // keeping the target's pupil, light reflections and texture.
+  const srgb2lin = v => (v /= 255) <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+  const lin2srgb = v => 255 * (v <= 0.0031308 ? 12.92 * v : 1.055 * Math.pow(v, 1 / 2.4) - 0.055);
+  const fLab = t => t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116, fInv = t => t > 0.206897 ? t * t * t : (t - 16 / 116) / 7.787;
+  function rgb2lab(r, g, b) {
+    r = srgb2lin(r); g = srgb2lin(g); b = srgb2lin(b);
+    const x = fLab((0.4124 * r + 0.3576 * g + 0.1805 * b) / 0.95047), y = fLab(0.2126 * r + 0.7152 * g + 0.0722 * b), z = fLab((0.0193 * r + 0.1192 * g + 0.9505 * b) / 1.08883);
+    return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+  }
+  function lab2rgb(L, a, b) {
+    const y = (L + 16) / 116, x = fInv(a / 500 + y) * 0.95047, yy = fInv(y), z = fInv(y - b / 200) * 1.08883;
+    return [lin2srgb(3.2406 * x - 1.5372 * yy - 0.4986 * z), lin2srgb(-0.9689 * x + 1.8758 * yy + 0.0415 * z), lin2srgb(0.0557 * x - 0.2040 * yy + 1.0570 * z)];
+  }
+  function inPoly(x, y, poly) {
+    let c = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const [xi, yi] = poly[i], [xj, yj] = poly[j];
+      if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi) + xi) c = !c;
+    }
+    return c;
+  }
+  // eye: { c: [x,y] eye centre, iod: distance between eye centres, poly: optional eye contour (68-pt landmarks) }
+  function irisMask(img, eye) {
+    const w = img.width, h = img.height, d = img.data, iod = eye.iod, R = Math.ceil(iod * 0.3);
+    const x0 = Math.max(0, Math.round(eye.c[0] - R)), y0 = Math.max(0, Math.round(eye.c[1] - R));
+    const x1 = Math.min(w - 1, Math.round(eye.c[0] + R)), y1 = Math.min(h - 1, Math.round(eye.c[1] + R));
+    const W = x1 - x0 + 1, H = y1 - y0 + 1; if (W < 4 || H < 4) return null;
+    let poly = null;
+    if (eye.poly) { const pc = eye.poly.reduce((s, p) => [s[0] + p[0] / eye.poly.length, s[1] + p[1] / eye.poly.length], [0, 0]); poly = eye.poly.map(p => [pc[0] + (p[0] - pc[0]) * 1.12, pc[1] + (p[1] - pc[1]) * 1.25]); }
+    const E = new Float32Array(W * H), Lm = new Float32Array(W * H), Cm = new Float32Array(W * H); let Lmax = 0;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const X = x0 + x, Y = y0 + y; let e;
+      if (poly) e = inPoly(X, Y, poly) ? 1 : 0;
+      else { const ex = (X - eye.c[0]) / (iod * 0.23), ey = (Y - eye.c[1]) / (iod * 0.1); e = ex * ex + ey * ey <= 1 ? 1 : 0; }
+      const i = (Y * w + X) * 4, lab = rgb2lab(d[i], d[i + 1], d[i + 2]), L = lab[0];
+      E[y * W + x] = e; Lm[y * W + x] = L; Cm[y * W + x] = Math.hypot(lab[1], lab[2]); if (e && L > Lmax) Lmax = L;
+    }
+    // iris centre = centroid of the darkest part inside the eye
+    let sw = 0, cx = 0, cy = 0, n = 0;
+    for (let k = 0; k < W * H; k++) if (E[k]) { n++; const v = Math.max(0, Lmax - Lm[k]); const wt = v * v; sw += wt; cx += wt * (k % W); cy += wt * Math.floor(k / W); }
+    if (n < 6 || sw <= 0) return null;
+    cx /= sw; cy /= sw;
+    const r = iod * 0.12, feather = r * 0.3, m = new Float32Array(W * H); let area = 0;
+    for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+      const k = y * W + x; if (!E[k]) continue;
+      const dist = Math.hypot(x - cx, y - cy); let a = Math.min(1, Math.max(0, (r - dist) / feather + 0.5));
+      // keep sclera / light reflections: bright AND colourless pixels (a bright coloured iris is still recoloured)
+      const L = Lm[k], hi = Math.min(1, Math.max(0, (L - Lmax * 0.75) / (Lmax * 0.15))) * (1 - Math.min(1, Cm[k] / 18));
+      a *= 1 - hi; m[k] = a; area += a;
+    }
+    if (area < 4) return null;
+    return { x0, y0, W, H, m };
+  }
+  function irisStats(img, mk) {
+    let s = 0, L = 0, A = 0, B = 0; const w = img.width, d = img.data;
+    for (let y = 0; y < mk.H; y++) for (let x = 0; x < mk.W; x++) {
+      const a = mk.m[y * mk.W + x]; if (a < 0.5) continue;
+      const i = ((mk.y0 + y) * w + mk.x0 + x) * 4, lab = rgb2lab(d[i], d[i + 1], d[i + 2]);
+      s += a; L += a * lab[0]; A += a * lab[1]; B += a * lab[2];
+    }
+    return s > 2 ? { L: L / s, a: A / s, b: B / s, n: s } : null;
+  }
+  function eyeColorStats(img, eyes) {   // average iris colour of both eyes of one photo
+    const st = eyes.map(e => { const m = irisMask(img, e); return m && irisStats(img, m); }).filter(Boolean);
+    if (!st.length) return null; const n = st.reduce((s, q) => s + q.n, 0);
+    return { L: st.reduce((s, q) => s + q.L * q.n, 0) / n, a: st.reduce((s, q) => s + q.a * q.n, 0) / n, b: st.reduce((s, q) => s + q.b * q.n, 0) / n, n };
+  }
+  // Every pixel in (and just around) the eye is moved from the target iris colour towards the source iris colour
+  // in proportion to how much of the target colour it carries: iris pixels change fully, the green/blue fringe
+  // under the lids is caught too, while skin and white sclera (no target colour) stay as they are.
+  function transferEyeColor(img, eyes, src, strength) {
+    strength = Math.max(0, Math.min(1, strength == null ? 1 : strength));
+    if (!src || strength <= 0) return { img, changed: false };
+    const out = new Uint8ClampedArray(img.data), w = img.width, h = img.height; let changed = false;
+    for (const e of eyes) {
+      const mk = irisMask(img, e); if (!mk) continue;
+      const tg = irisStats(img, mk); if (!tg) continue;
+      const vx = tg.a - src.a, vy = tg.b - src.b, dist = Math.hypot(vx, vy), dL = (src.L - tg.L) * 0.75;
+      const ux = dist > 1e-6 ? vx / dist : 0, uy = dist > 1e-6 ? vy / dist : 0, useHue = dist >= 4;
+      // region: the eye contour (or an ellipse) generously enlarged, soft edge
+      let poly = null, pc = e.c;
+      if (e.poly) { pc = e.poly.reduce((s, p) => [s[0] + p[0] / e.poly.length, s[1] + p[1] / e.poly.length], [0, 0]); poly = e.poly.map(p => [pc[0] + (p[0] - pc[0]) * 1.3, pc[1] + (p[1] - pc[1]) * 1.8]); }
+      const R = Math.ceil(e.iod * 0.34), x0 = Math.max(0, Math.round(pc[0] - R)), y0 = Math.max(0, Math.round(pc[1] - R)), x1 = Math.min(w - 1, Math.round(pc[0] + R)), y1 = Math.min(h - 1, Math.round(pc[1] + R));
+      for (let y = y0; y <= y1; y++) for (let x = x0; x <= x1; x++) {
+        let reg;
+        if (poly) reg = inPoly(x, y, poly) ? 1 : 0;
+        else { const ex = (x - pc[0]) / (e.iod * 0.27), ey = (y - pc[1]) / (e.iod * 0.15), q = ex * ex + ey * ey; reg = Math.min(1, Math.max(0, (1 - q) * 4)); }
+        const mx = x - mk.x0, my = y - mk.y0, core = mx >= 0 && my >= 0 && mx < mk.W && my < mk.H ? mk.m[my * mk.W + mx] : 0;
+        if (reg <= 0 && core <= 0) continue;
+        const i = (y * w + x) * 4, lab = rgb2lab(img.data[i], img.data[i + 1], img.data[i + 2]);
+        let f;
+        if (useHue) f = Math.min(1.6, Math.max(0, ((lab[1] - src.a) * ux + (lab[2] - src.b) * uy) / dist));   // share of the target colour in this pixel
+        else f = core;
+        const wgt = Math.max(core, reg * Math.min(1, f)) * strength; if (wgt < 0.01) continue;
+        const k = useHue ? f : 1;
+        const rgb = lab2rgb(Math.max(0, lab[0] + dL * Math.min(1, k) * Math.max(core, 0.5)), lab[1] - vx * k, lab[2] - vy * k);
+        for (let c = 0; c < 3; c++) out[i + c] = img.data[i + c] * (1 - wgt) + rgb[c] * wgt;
+      }
+      changed = true;
+    }
+    return { img: { data: out, width: img.width, height: img.height }, changed };
+  }
+  function eyesOf(kps, lm) {            // eye descriptors from 5-point kps (+ optional 68-point landmarks)
+    const iod = Math.hypot(kps[1][0] - kps[0][0], kps[1][1] - kps[0][1]);
+    return [0, 1].map(j => ({ c: kps[j], iod, poly: lm ? lm.slice(j ? 42 : 36, j ? 48 : 42) : null }));
+  }
+
   // ---------- face restoration (GFPGAN 1.4, 512px) : removes blur / adds detail ----------
   const TFFHQ = [[0.37691676, 0.46864664], [0.62285697, 0.46912813], [0.50123859, 0.61331904], [0.39308822, 0.72541100], [0.61150205, 0.72490465]].map(p => [p[0] * 512, p[1] * 512]);
   async function enhance(ort, session, img, kps, size) {
@@ -426,5 +536,5 @@
     return out;
   }
 
-  return { similarity, invert, template, detect, detectAll, enhance, landmarks68, kps5From68, analyzePose, occlusion, warpMask, reshapeFace, embed, swap, swapHyper, pasteHyper, sharpen, paste, cropTensor };
+  return { similarity, invert, template, detect, detectAll, enhance, landmarks68, kps5From68, analyzePose, occlusion, warpMask, reshapeFace, eyeColorStats, transferEyeColor, eyesOf, embed, swap, swapHyper, pasteHyper, sharpen, paste, cropTensor };
 });

@@ -56,6 +56,7 @@ bindRange("matchRange", "matchVal", "fs_match"); bindRange("sharpRange", "sharpV
 $("baseUrl").value = store.get("fs_base") || "";
 $("engineSel").value = ENGINE; $("engineNote").textContent = ENGINE === "gpu" ? "GPU mode is on. If results look wrong or the app closes, switch back to CPU." : "CPU works on every phone. Try GPU for 2–10× more speed if your phone supports WebGPU.";
 $("engineSel").addEventListener("change", () => { store.set("fs_engine", $("engineSel").value); toast("Restarting the AI engine..."); setTimeout(() => location.reload(), 600); });
+$("eyeColor").checked = store.get("fs_eye") !== "0"; $("eyeColor").addEventListener("change", () => store.set("fs_eye", $("eyeColor").checked ? "1" : "0"));
 $("keepMouth").checked = store.get("fs_mouth") !== "0"; $("keepMouth").addEventListener("change", () => store.set("fs_mouth", $("keepMouth").checked ? "1" : "0"));
 $("baseUrl").addEventListener("change", () => { store.set("fs_base", $("baseUrl").value.trim()); checkResources(); });
 $("clearBtn").addEventListener("click", async () => {
@@ -360,6 +361,14 @@ async function faceMask(xsess, img, r) {             // XSeg occlusion mask (256
   const k = r.size / 256, oc = await FS.occlusion(ort, xsess, img, r.M.map(v => v / k));
   return r.size === 256 ? oc : upMask(oc, r.size);
 }
+function sourceEyeColor(srcs, faces) {     // iris colour averaged over all source photos
+  let L = 0, A = 0, B = 0, n = 0;
+  for (let i = 0; i < srcs.length; i++) {
+    const f = faces[i], st = FS.eyeColorStats(srcs[i], FS.eyesOf(f.k || f.kps, f.lmOk ? f.lm : null));
+    if (st) { L += st.L * st.n; A += st.a * st.n; B += st.b * st.n; n += st.n; }
+  }
+  return n ? { L: L / n, a: A / n, b: B / n, n } : null;
+}
 function upMask(m256, size) {
   const o = new Float32Array(size * size), s = 256 / size;
   for (let y = 0; y < size; y++) { const fy = Math.min(255, y * s), y0 = Math.floor(fy), y1 = Math.min(255, y0 + 1), ty = fy - y0;
@@ -464,6 +473,11 @@ async function run() {
       } finally { await g.release(); }
     }
     await relAll(sess); sess = null;
+    // eye colour: give the swapped face the iris colour of the SOURCE (the swap model keeps the target's)
+    if ($("eyeColor").checked) {
+      const srcEye = sourceEyeColor(srcs, srcFaces);
+      if (srcEye) for (const s of swaps) cur = FS.transferEyeColor(cur, FS.eyesOf(s.face.k, s.face.lmOk ? s.face.lm : null), srcEye, 1).img;
+    }
     // open mouth: keep the natural inner mouth of the target
     if (keepM) for (const s of swaps) if (s.face.lm && s.face.pose.mouth > MOUTH_OPEN) cur = keepMouth(cur, work, s.face.lm, s.face.box[2] - s.face.box[0]);
     setProg(97, "Finishing..."); await tick();
